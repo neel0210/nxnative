@@ -6,28 +6,30 @@
 #   kind      choice: values value=label,..., an option only some games have with ?<shown>&<shown> after its label (languages: the game's own, from its control data; every language when it has none, with a note); range: values low:high:step, shown as a percentage;
 #             toggle: values - (on sets 1, off 0) or <on>/<off>, the two values the variable takes (on/off)
 #   default   a value (a toggle's: 1 on, 0 off); DM_GAME_<NAME>: the host's own default from the game profile (game_profile.h, game.py); build:<VAR>: the IPA build's setting (build_ipa.sh)
+#             docked_unless_touch: 1 (docked), or 0 (handheld) for a touch game (pad_layout touch: its touches reach the game only in handheld mode)
 #             <ios>|<mac> selects the platform's default before resolving a profile macro or build variable
 #   shown     always; DM_GAME_<NAME>!=<value> or ==<value>; fixups:<KEY>: main's rewriter table has that key (a stub in the game's build, patch_nso.py); languages>1 (more than one to pick, so also when the control data lists none); gfxapi:<API>: the packer's GFXAPI;
 #             mac-mic: a Mac app whose modules import a supported audio input open (polling or event-based InputStream, or legacy AudioIn);
 #             vi-hdr: main or an NRO imports nn::vi::QueryDisplayHdrStatus, as loader.c dm_game_imports reads them (the game can render HDR itself; HDR's Game's HDR is listed only with it);
 #             vi-res: main or an NRO imports nn::vi::QueryDisplayBufferMaxResolution, or nn::vi::ListDisplays / nn::oe::GetDefaultDisplayResolution on a Switch 2 SDK (spec: Ounce in sdk / subsdk*, as loader.c dm_sdk_ounce reads them);
 #             platform:<ios | mac>: the app's platform (SETTINGS_PLATFORM, ios when unset), for a switch only that platform's front end reads
+#             always/<condition>: always listed, but only usable where the condition holds (elsewhere shown disabled, "No effect in this game.")
 #   section   Game, Controls or Performance: a heading on the single settings screen. Rows appear in table order within each section
 #             Reset to tested defaults clears all launcher choices; values fixed by an env file stay
 #   label, note  the setting's name and the line under it (may be empty; only for a setting with a cost: latency, memory, heat)
 #   meta      optional, key=value pairs separated by ; (settings.py META lists the keys; docs/frontends.md, The settings list, describes them):
 #             level=basic  a setting a front end shows first;  needs=<VAR>=<value>  a sub-setting, drawn only while the row that sets <VAR> has that value
-DM_FPS_TARGET	choice	30=30 fps,40=40 fps?fixups:FRAME_STEP_120,60=60 fps,120=120 fps?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	DM_GAME_FPS_TARGET!=0	Game	Frame rate		level=basic
+DM_FPS_TARGET	choice	0=Game default,30=30 fps,40=40 fps?fixups:FRAME_STEP_120,60=60 fps,120=120 fps?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	always	Game	Frame rate		level=basic
 DM_FRAMEGEN	toggle	-	0	gfxapi:nvn	Game	Frame generation	Shows 60 frames a second while the game draws 30 by synthesizing a frame between each two presents. Less work and heat than 60 fps, with more input delay than real 60; fast motion can smear.	needs=DM_FPS_TARGET=30
 DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	Game	Dynamic resolution	Lets the game lower its resolution under load. Turn off to keep full resolution for the selected console mode.
-DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	Game	Render scale		level=basic
-DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		level=basic
+DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	always/fixups:RENDER_SCALE	Game	Render scale		level=basic
+DM_OPMODE	choice	1=Docked,0=Handheld	docked_unless_touch	always	Game	Console mode		level=basic
 DM_DISPLAY_RES	choice	auto=Automatic,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	Game	TV resolution	Higher renders more pixels: slower and warmer.	needs=DM_OPMODE=1
 DM_PRESENT_UPSCALE	choice	off=Standard,metalfx=MetalFX	off	always	Game	Upscaling	Uses more GPU time and can increase heat.
 DM_UPSCALER	choice	game=Game's own,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	Game	Game's upscaler
 DM_HDR	choice	0=Off,1=BT.2446,2=Game's HDR?vi-hdr	0	always	Game	HDR	Brighter picture on an HDR (EDR) screen. A brighter screen uses more power.
 DM_NVN_ANISO	choice	0=Game default,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	Game	Texture filtering	Sharper ground and walls seen at an angle. 16x costs little on a Mac.
-DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	Game language		level=basic
+DM_LANG	choice	languages	build:DM_LANG	always	Game	Game language		level=basic
 DM_AUDIO_MUTE	toggle	-	0	always	Game	Mute sound
 DM_FULLSCREEN	choice	0=Window,1=Fullscreen	0	platform:mac	Game	Display mode		level=basic
 DM_PAUSE_ON_FOCUS_LOSS	toggle	-	0	platform:mac	Game	Pause when the game window loses focus	Suspends the game, graphics, and audio until its window is active again.

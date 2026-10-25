@@ -102,6 +102,7 @@ def build(gid, patched, control, other_programs=()):
     def shown(cond, n):
         if '&' in cond: return all(shown(c, n) for c in cond.split('&'))
         if cond == 'always': return True
+        if cond.startswith('always/'): return True   # listed for every game; the disabled flag below says where it does anything
         if cond == 'mac-mic': return mac_mic
         if cond == 'vi-hdr':
             if not vi_hdr: vi_hdr.append(nso_syms.imports_prefix((m for folder in (patched, *other_programs) for m in game_modules(folder)), '_ZN2nn2vi21QueryDisplayHdrStatus'))
@@ -132,6 +133,7 @@ def build(gid, patched, control, other_programs=()):
             parts = d.split('|')
             if len(parts) != 2 or not all(parts): sys.exit(f'settings.tsv:{n}: platform default is <ios>|<mac>: {d}')
             d = parts[0] if platform == 'ios' else parts[1]
+        if d == 'docked_unless_touch': return '0' if macro('DM_GAME_PAD_LAYOUT', n) == '2' else '1'   # a touch game's touches reach it only in handheld mode
         if d.startswith('DM_GAME_'): return macro(d, n)
         if d.startswith('build:'):
             v = os.environ.get(d[6:], '')
@@ -158,6 +160,8 @@ def build(gid, patched, control, other_programs=()):
         if not shown(cond, n): continue
         s = {'env': var, 'kind': kind, 'section': section, 'label': label, 'note': note, 'default': value(default, n), **m}
         if var == 'DM_RENDER_SCALE' and base: s['base'] = base   # the render scale in pixels, for the console mode chosen
+        if cond.startswith('always/') and not shown(cond[7:], n):   # listed, but this game has nothing it acts on: shown disabled
+            s['disabled'] = True; s['note'] = (note + ' ' if note else '') + 'No effect in this game.'
         if kind == 'choice':
             opts = [list(l) for l in langs] if values == 'languages' else [v.split('?', 1)[0].split('=', 1) for v in values.split(',') if offered(v, n)]
             if any(len(o) != 2 for o in opts): sys.exit(f'settings.tsv:{n}: choice values are value=label,...')
