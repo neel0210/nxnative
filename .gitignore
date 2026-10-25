@@ -21,3 +21,9 @@ dm/games/*/cb_extent.tsv
 /coverage.json
 # Switch keys: never commit
 *.keys
+
+# Windows port (win/)
+win/toolchain.json
+win/sdk/out/
+win/build/
+__pycache__/
