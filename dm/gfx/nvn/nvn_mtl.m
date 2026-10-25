@@ -34,6 +34,7 @@ __asm__(".linker_option \"-lz\"");   // system libz: reads compressed pso_manife
 #include <mach/mach.h>
 #include "nvn_obj.h"
 #include "../tex/nvn_fmt_mtl.h"
+#include "../tex/bc_soft.h"
 #include "../tex/nvn_deswizzle.h"
 #include "../tex/nvn_deswizzle_gpu.h"
 #include "nvn_builtin.h"
@@ -1438,6 +1439,11 @@ static void mtl_init_once(void) {
     if (!g_dev) MDIE("no Metal device");
     if (!g_dev.hasUnifiedMemory) MDIE("needs a unified-memory device (zero-copy memory pools)");
     mem_pressure_start();
+    {   // BC textures on a GPU that cannot sample them (A16 and older iPhone / iPad GPUs): decoded on the CPU at upload into uncompressed formats (bc_soft.c). DM_BC_SOFT=1 forces it, =0 turns it off
+        const char *e = getenv("DM_BC_SOFT");
+        nvn_bc_soft = e ? atoi(e) != 0 : ![g_dev supportsBCTextureCompression];
+        if (nvn_bc_soft) MLOG("BC textures: decoded on the CPU into uncompressed formats (%s)", e ? "DM_BC_SOFT" : "this GPU has no BC texture support");
+    }
     g_q = [g_dev newCommandQueue];
     g_present_readbacks = dispatch_group_create();
     // A device without Metal 4 (the paravirtualized GPU of a virtual Mac, such as GitHub's macos-26 runner: no residency set, no MTL4CommandQueue) cannot run the NVN layer. The GL and
@@ -1470,9 +1476,9 @@ static void mtl_init_once(void) {
         MLOG("[RED] Metal device %s has no Metal 4 (%s%s%s): the classic part only, nothing is presented (enough for a run-time shader capture)", g_dev.name.UTF8String, no4, *why ? ": " : "", why);
         return;
     }
-    // BC textures are created and uploaded as BC, with no decompression path (dm/gfx/tex/README.md); without BC the first one aborts in Metal's descriptor validation mid-game
-    // (GitHub issue #704: an iPhone 15, A16). The iOS front end refuses such a device before the launcher (main.m); this stops every other route at the device, with the reason
-    if (!g_dev.supportsBCTextureCompression) { dm_session_events_end_boot_failed(); MDIE("the Metal device %s has no BC texture formats, which the games' textures use and the host does not decompress: an iPhone needs an A17 Pro or later, an iPad an M1 or later", g_dev.name.UTF8String); }
+    // Without BC and without the CPU decode above (DM_BC_SOFT=0) the first BC texture aborts in Metal's descriptor validation mid-game (GitHub issue #704: an iPhone 15, A16);
+    // this stops that route at the device, with the reason
+    if (!g_dev.supportsBCTextureCompression && !nvn_bc_soft) { dm_session_events_end_boot_failed(); MDIE("the Metal device %s has no BC texture formats, which the games' textures use and the host does not decompress: an iPhone needs an A17 Pro or later, an iPad an M1 or later", g_dev.name.UTF8String); }
     { void crash_set_wait_dump(void (*fn)(void)); void mtl_wait_state_dump(void); crash_set_wait_dump(mtl_wait_state_dump); }
     g_alloc_n = 3;
     for (int i = 0; i < 3; i++) {
@@ -7381,9 +7387,11 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     size_t mbpb = rgb3 ? (size_t)rgb3 * 4u : (size_t)bpb;
     unsigned layers = (t->d.target == 4 || t->d.target == 9) ? t->d.depth : t->d.target == 8 ? 6 : t->d.target == 3 ? t->d.height : 1;   // a cube array's depth counts layer-faces (tex_desc)
+    // BC blocks on a GPU without BC (nvn_bc_soft): the texture has the uncompressed format bc_soft_target names; each level is deswizzled as blocks, then decoded into the staging buffer
+    int obpp = 0; uint32_t bcs = nvn_fmt_bc_soft(t->d.format); if (bcs) bc_soft_target(bcs, &obpp);
     // Taken after the stamp and the protect: a write that lands from here on faults and is found at the next look
     uint8_t *need = NULL; unsigned nimg = (unsigned)d.mipmapLevelCount * layers, nup = 0;
-    if (prev && prev != mt && stamp && !sparse && !linear && bpb && d.sampleCount <= 1 && prev.pixelFormat == mt.pixelFormat && prev.textureType == mt.textureType && prev.sampleCount == mt.sampleCount
+    if (prev && prev != mt && stamp && !sparse && !linear && !bcs && bpb && d.sampleCount <= 1 && prev.pixelFormat == mt.pixelFormat && prev.textureType == mt.textureType && prev.sampleCount == mt.sampleCount
         && prev.width == mt.width && prev.height == mt.height && prev.depth == mt.depth && prev.arrayLength == mt.arrayLength && prev.mipmapLevelCount == mt.mipmapLevelCount)
         need = pkg_written(t, span, since, (unsigned)d.mipmapLevelCount, layers, &nup);
     if (need && nup == nimg) { free(need); need = NULL; }
@@ -7392,25 +7400,25 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
     for (unsigned l = 0; l < d.mipmapLevelCount; l++) {
         uint32_t w, h, z; tex_lsize(t, l, &w, &h, &z);
         unsigned n = layers; if (need) { n = 0; for (unsigned y = 0; y < layers; y++) n += need[l * layers + y]; }
-        total += (size_t)((w + bw - 1) / bw) * mbpb * ((h + bh - 1) / bh) * z * n;
+        total += bcs ? (size_t)((w + 3) / 4) * 4 * obpp * ((h + 3) / 4) * 4 * z * n : (size_t)((w + bw - 1) / bw) * mbpb * ((h + bh - 1) / bh) * z * n;
     }
     g_bp_up_bytes += total;
     void *mb; uint64_t mo;
     // A texture in a large pool (BIG_MIN) or one that holds only textures is read through a buffer of its own, held by the upload batch: a one-time read must not leave that memory wired for good
     id<MTLBuffer> upsrc = nil; unsigned src_batch = 0;   // the upload batch that holds upsrc (g_up_seq)
-    if (!linear && !rb_shift && !rgb3 && !sparse && g_nvn_deswz_gpu) { up_begin(); upsrc = up_big_src((uint64_t)t->mem, t->L.size, &mo, 1); src_batch = g_up_seq; if (upsrc) mb = (__bridge void *)upsrc; }
+    if (!linear && !rb_shift && !rgb3 && !bcs && !sparse && g_nvn_deswz_gpu) { up_begin(); upsrc = up_big_src((uint64_t)t->mem, t->L.size, &mo, 1); src_batch = g_up_seq; if (upsrc) mb = (__bridge void *)upsrc; }
     // Deswizzle a sparse pool's texture directly through its GPU page table. DM_NVN_ZBLOCK takes the CPU path to count blocks there.
     uint64_t *spt = NULL, spn = 0;
     t_tex_upload_lookup = 1;
-    if (sparse && !linear && !rb_shift && !rgb3 && g_nvn_deswz_gpu && nvn_deswz_gpu_sparse_supported() && !((uintptr_t)t->mem & 15) && !(zblock_on() && t->d.format >= 0x79 && t->d.format <= 0x94)) {
+    if (sparse && !linear && !rb_shift && !rgb3 && !bcs && g_nvn_deswz_gpu && nvn_deswz_gpu_sparse_supported() && !((uintptr_t)t->mem & 15) && !(zblock_on() && t->d.format >= 0x79 && t->d.format <= 0x94)) {
         spn = sp_pages_n((uint64_t)(uintptr_t)t->mem, t->L.size);
         if (!(spt = malloc((size_t)spn * sizeof *spt))) MDIE("sparse page table of %llu pages", (unsigned long long)spn);
         up_begin(); src_batch = g_up_seq;
         if (!sp_pages_gpu(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size, spt, 0)) { free(spt); spt = NULL; }
     }
-    int use_gpu = !linear && !rb_shift && !rgb3 && g_nvn_deswz_gpu && (sparse ? spt != NULL : upsrc || mtl_addr((uint64_t)t->mem, t->L.size, &mb, &mo));
+    int use_gpu = !linear && !rb_shift && !rgb3 && !bcs && g_nvn_deswz_gpu && (sparse ? spt != NULL : upsrc || mtl_addr((uint64_t)t->mem, t->L.size, &mb, &mo));
     t_tex_upload_lookup = 0;
-    if (g_nvn_deswz_gpu && !use_gpu && !sparse && !rb_shift && !rgb3 && !linear) RED_ONCE(40, "swizzled texture storage is not in a memory pool; falling back to the CPU");
+    if (g_nvn_deswz_gpu && !use_gpu && !sparse && !rb_shift && !rgb3 && !bcs && !linear) RED_ONCE(40, "swizzled texture storage is not in a memory pool; falling back to the CPU");
     if (use_gpu) {
         // The GPU reads the memory pool at execution time, which is closer to a real Switch than a snapshot at CPU upload time; the dirty-page stamp is still taken before encoding, and later writes still trigger a re-upload.
         up_begin();
@@ -7493,9 +7501,22 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
     res_add(stg); [g_up_keep addObject:stg];
     size_t off = 0;
     int zb = zblock_on() && t->d.format >= 0x79 && t->d.format <= 0x94; if (zb) { g_zb_ser = t->serial; g_zb_n = (int)MIN(d.mipmapLevelCount, 16u); memset(g_zb, 0, sizeof g_zb); memset(g_zb_tot, 0, sizeof g_zb_tot); }
+    uint8_t *raw = NULL; size_t raw_n = 0;   // bcs: one level / layer of deswizzled blocks before decoding
     for (unsigned l = 0; l < d.mipmapLevelCount; l++) {
         uint32_t w, h, z; tex_lsize(t, l, &w, &h, &z);
         size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, mpitch = (size_t)((w + bw - 1) / bw) * mbpb, rows = (h + bh - 1) / bh;
+        if (bcs) {
+            size_t dpitch = (size_t)((w + 3) / 4) * 4 * obpp, drows = (size_t)((h + 3) / 4) * 4, rawneed = pitch * rows * z;
+            if (rawneed > raw_n) { free(raw); if (!(raw = malloc(rawneed))) MDIE("BC decode buffer of %zu bytes failed", rawneed); raw_n = rawneed; }
+            for (unsigned y = 0; y < layers; y++) {
+                if (nvn_deswizzle(&t->d, l, y, src, raw, pitch)) { RED_ONCE(9, "deswizzle failed format %#x target %d", t->d.format, t->d.target); break; }
+                for (uint32_t zi = 0; zi < z; zi++)
+                    bc_soft_decode(bcs, raw + zi * pitch * rows, pitch, w, h, (uint8_t *)stg.contents + off + zi * dpitch * drows, dpitch);
+                up_blit_add(stg, off, dpitch, dpitch * drows, MTLSizeMake(w, h, z), mt, y, l);
+                off += dpitch * drows * z;
+            }
+            continue;
+        }
         for (unsigned y = 0; y < layers; y++) {
             if (need && !need[l * layers + y]) { up_copy_add(prev, MTLSizeMake(w, h, z), mt, y, l); continue; }
             if (linear) {   // one 2D level (linear_fit): rows of the storage's stride, the same pitch GetStorageSize counts
@@ -7512,6 +7533,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
             off += mpitch * rows * z;
         }
     }
+    free(raw);
     free(part); free(need);
     up_flush();
     return mt;
@@ -33283,7 +33305,19 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         FILE *f = fopen(p, "wb"); if (f) { fwrite((const uint8_t *)sb.contents + mo, 1, img * nz, f); fclose(f); } } }
     int rgb3 = rgb3_comp_bytes(c->tex->d.format);
     uint64_t gsrc = sb.gpuAddress + mo; size_t grow = row, gimg = img;   // the guest's bytes, the storage's order (gsb_store_buf)
-    if (rgb3) {
+    uint32_t bcs = nvn_fmt_bc_soft(c->tex->d.format);
+    if (bcs) {   // BC blocks into a texture with the decoded format (nvn_bc_soft): decoded on the CPU from the source's current bytes into a staging buffer, then copied as pixels below
+        int obpp = 0; bc_soft_target(bcs, &obpp);
+        uint32_t w = (uint32_t)c->r.width, h = (uint32_t)c->r.height;
+        size_t dpitch = (size_t)((w + 3) / 4) * 4 * obpp, drows = (size_t)((h + 3) / 4) * 4, dimg = dpitch * drows;
+        id<MTLBuffer> stg = [g_dev newBufferWithLength:dimg * nz ? dimg * nz : 16 options:MTLResourceStorageModeShared];
+        if (!stg) { RED_ONCE(193, "buffer→texture copy: no staging buffer for the decoded BC blocks (%zu bytes)", dimg * nz); return; }
+        res_add(stg);
+        const uint8_t *s = (const uint8_t *)sb.contents + mo;
+        for (int z = 0; z < nz; z++) bc_soft_decode(bcs, s + (size_t)z * img, row, w, h, (uint8_t *)stg.contents + (size_t)z * dimg, dpitch);
+        sb = stg; mo = 0; row = dpitch; img = dimg;
+        defer_obj_release(stg);
+    } else if (rgb3) {
         if (c->r.width <= 0 || !rows || nz <= 0) return;
         size_t drow = (size_t)c->r.width * (size_t)rgb3 * 4u, dimg = drow * rows;
         id<MTLBuffer> ab; size_t ao = arena_alloc(dimg * (size_t)nz, &ab);
