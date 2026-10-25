@@ -1,217 +1,291 @@
-# nxnative
+# NXNative for Windows
 
-Play your own Nintendo Switch and Switch 2 games natively on Apple silicon Macs, iPhone and iPad. One script packs your game into a Mac app or an unsigned IPA that you sideload.
+Build **nxnative** IPAs on a **Windows 10/11 PC, with no Mac**. Bring your own Nintendo Switch game (NSP / XCI) and your own `prod.keys`. Pick them in a window, press **Build IPA**, and sideload the IPA to your iPhone or iPad.
 
-It is not an emulator: the game's own code runs directly on the Apple chip, with Switch graphics rebuilt on Metal. Nothing from any game is in this repository, and the project is not affiliated with Nintendo or any game publisher.
+This repository is a fork of [seedds/nxnative](https://github.com/seedds/nxnative). nxnative is not an emulator: the game's own arm64 code runs directly on the Apple chip, and the Switch graphics are rebuilt on Metal. Upstream builds IPAs only on a Mac with Xcode. This fork adds a Windows build path in [`win/`](win/) and changes as little of upstream as it can. Nothing from any game is in this repository, and the project has no ties to Nintendo, Apple or any game publisher.
 
-[Games](#games) · [Community front ends](#community-front-ends) · [Requirements](#requirements) · [How to play](#how-to-play) · [Discussions](#discussions) · [For developers](#for-developers)
+> Panduan langkah demi langkah dalam Bahasa Indonesia: [win/TUTORIAL.md](win/TUTORIAL.md).
+> Upstream's own README (games gallery, Mac packing, playing) is kept as [README.nxnative.md](README.nxnative.md).
 
-## Games
+<p align="center">
+  <img src="docs/images/windows/gui-start.png" width="32%" alt="The builder window, before picking files">
+  <img src="docs/images/windows/gui-building.png" width="32%" alt="A build in progress: the button is the progress bar">
+  <img src="docs/images/windows/gui-done.png" width="32%" alt="A finished build with its IPA">
+</p>
 
-Browse the community [Game Compatibility List](https://heyflorin.github.io/nx-game-list/) ([source](https://github.com/heyflorin/nx-game-list)) to filter games by platform and status or check your own games folder against the expected updates.
+## Contents
 
-The full [tested games table](dm/games/README.md#games) includes original Switch games, tested builds, engines and graphics APIs. Each game's note records its tested platforms, progress and known issues.
+- [Status](#status)
+- [What you need](#what-you-need)
+- [One-time setup](#one-time-setup)
+- [Build an IPA with the window](#build-an-ipa-with-the-window)
+- [Build an IPA from a terminal](#build-an-ipa-from-a-terminal)
+- [Install the IPA on your iPhone or iPad](#install-the-ipa-on-your-iphone-or-ipad)
+- [The launcher on the device](#the-launcher-on-the-device)
+- [How the Windows build works](#how-the-windows-build-works)
+- [Which games build on Windows](#which-games-build-on-windows)
+- [Troubleshooting](#troubleshooting)
+- [Differences from upstream](#differences-from-upstream)
+- [Repository layout](#repository-layout)
+- [Updating from upstream](#updating-from-upstream)
+- [Credits and license](#credits-and-license)
 
-These Switch 2 games have passed Mac gameplay testing. Build them from a [`.nup` file or a dump folder](#switch-2-games):
+## Status
 
-- [Animal Crossing: New Horizons – Nintendo Switch 2 Edition](dm/games/04006F8002326000/README.md)
-- [Assassin's Creed Shadows](dm/games/04008150213A2000/README.md) — Animus Hub and opening Kyoto sequence tested with the Mac development build
-- [Bravely Default Flying Fairy HD Remaster](dm/games/0400DC401FCE6000/README.md)
-- [Cyberpunk 2077](dm/games/0400DDB020648000/README.md)
-- [DELTARUNE](dm/games/0400303021AAC000/README.md)
-- [Devil May Cry 5](dm/games/0400CA902660C000/README.md)
-- [Donkey Kong Bananza](dm/games/040074A01BF12000/README.md)
-- [EA SPORTS FC 26](dm/games/0400C460219B2000/README.md)
-- [eFootball Kick-Off!](dm/games/0400984020BE8000/README.md)
-- [ELDEN RING Tarnished Edition](dm/games/0400F5802371E000/README.md)
-- [Fast Fusion](dm/games/040041E0212AE000/README.md)
-- [FINAL FANTASY VII REBIRTH](dm/games/04008BE0262BC000/README.md) — opening and Sector 0 tested with the Mac development build
-- [FINAL FANTASY VII REMAKE INTERGRADE](dm/games/040093D0233B0000/README.md)
-- [Fire Emblem Fortune's Weave](dm/games/04007EF01F8AE000/README.md) — up to 120 fps
-- [Hades II – Nintendo Switch 2 Edition](dm/games/0400A00019DE0000/README.md)
-- [Harvest Moon: Echoes of Teradea – Nintendo Switch 2 Edition](dm/games/0400839022642001/README.md)
-- [HITMAN World of Assassination – Signature Edition](dm/games/04006CC0223D2000/README.md)
-- [Hogwarts Legacy](dm/games/04009570209F8000/README.md)
-- [Hollow Knight: Silksong – Nintendo Switch 2 Edition](dm/games/040013C00E930000/README.md)
-- [Hyrule Warriors: Age of Imprisonment](dm/games/04003F40232DE000/README.md)
-- [Kirby Air Riders](dm/games/040077201BE50000/README.md)
-- [Kirby and the Forgotten Land – Nintendo Switch 2 Edition + Star-Crossed World](dm/games/04004D300C5AE001/README.md)
-- [Kunitsu-Gami: Path of the Goddess](dm/games/04000470212CE000/README.md)
-- [Lies of P: Complete Edition](dm/games/0400F0E024D46000/README.md)
-- [Mario Kart 8 Deluxe](dm/games/0400152000022000/README.md)
-- [Mario Kart World](dm/games/0400C3F00006E000/README.md)
-- [Mario Tennis Fever](dm/games/0400D4201C6EA000/README.md)
-- [Metroid Prime 4: Beyond – Nintendo Switch 2 Edition](dm/games/040019A01E2F2001/README.md)
-- [Mewgenics](dm/games/04009B802881A000/README.md)
-- [Mina the Hollower – Nintendo Switch 2 Edition](dm/games/0400DCD01F306000/README.md) — up to 120 fps
-- [MONSTER HUNTER STORIES 3: TWISTED REFLECTION](dm/games/0400D1E0237CC000/README.md)
-- [Nintendo Switch 2 Welcome Tour](dm/games/040057C02159A000/README.md)
-- [Nintendo Switch Sports Resort](dm/games/04008E001F098000/README.md)
-- [Orbitals](dm/games/040032B023CA4000/README.md) — two players: a controller for player 2
-- [Overcooked! 2 – Nintendo Switch 2 Edition](dm/games/04006FD0080B2001/README.md)
-- [Persona 3 Reload](dm/games/040091C0232EE000/README.md)
-- [Pikmin 4 – Nintendo Switch 2 Edition](dm/games/0400B7C00933A000/README.md)
-- [Pokémon Legends: Z-A – Nintendo Switch 2 Edition](dm/games/0400F43008C44001/README.md)
-- [Pokémon Pokopia](dm/games/0400A3A01EE4C000/README.md)
-- [Pokémon Scarlet – Nintendo Switch 2 Edition](dm/games/0400A3D008C5C000/README.md)
-- [PRAGMATA](dm/games/0400C76024710000/README.md)
-- [Red Dead Redemption: Nintendo Switch 2 Edition](dm/games/040000B0196AA000/README.md)
-- [Resident Evil 4](dm/games/0400569027BF4000/README.md)
-- [Resident Evil 7 Biohazard Gold Edition](dm/games/0400101024F7A000/README.md)
-- [Resident Evil Requiem](dm/games/0400A58024718000/README.md)
-- [Resident Evil Village Gold Edition](dm/games/0400B78024F7E000/README.md)
-- [Splatoon Raiders](dm/games/0400380020056000/README.md)
-- [Star Fox](dm/games/0400E88025B1A000/README.md)
-- [Star Wars Outlaws](dm/games/0400FED0215A4000/README.md)
-- [Stellar Blade Complete Edition](dm/games/0400341027E14000/README.md)
-- [Super Mario Bros. Wonder – Nintendo Switch 2 Edition + Meetup in Bellabel Park](dm/games/040015100B514001/README.md)
-- [Super Mario Galaxy 2 – Nintendo Switch 2 Edition](dm/games/0400FD8022DAA000/README.md)
-- [Super Mario Odyssey](dm/games/0400000000010000/README.md)
-- [Super Mario Party Jamboree – Nintendo Switch 2 Edition + Jamboree TV](dm/games/0400965017338001/README.md)
-- [The Adventures of Elliot: The Millennium Tales](dm/games/0400B6302227E000/README.md)
-- [The Elder Scrolls IV: Oblivion Remastered](dm/games/0400A71024D16000/README.md)
-- [The Elder Scrolls V: Skyrim Anniversary Edition](dm/games/04008C6024BB4000/README.md)
-- [The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition](dm/games/04007EF00011E001/README.md)
-- [The Legend of Zelda: Ocarina of Time](dm/games/0400486024DEC000/README.md)
-- [The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](dm/games/0400F2C0115B6001/README.md)
-- [The Witcher 3: Wild Hunt – Nintendo Switch 2 Edition](dm/games/040012F028BC2000/README.md)
-- [Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition](dm/games/0400FF500E34A001/README.md)
-- [Xenoblade Chronicles 2 – Nintendo Switch 2 Edition](dm/games/0400E95004038001/README.md)
-- [Xenoblade Chronicles 3 – Nintendo Switch 2 Edition](dm/games/040074F013262001/README.md)
-- [Xenoblade Chronicles X: Definitive Edition – Nintendo Switch 2 Edition](dm/games/0400453019AA8001/README.md)
-- [Yakuza 0 Director's Cut](dm/games/0400BBB020FF0000/README.md)
-- [Yoshi and the Mysterious Book](dm/games/0400245021D2C000/README.md)
+| | |
+|---|---|
+| **Verified** | **Balatro** built on Windows 11, sideloaded, and played on an iPad (Apple A16 GPU, iPadOS 27). |
+| **Built, under test** | **Megabyte Punch** (Unity 2019.2, no upstream profile yet). Its 3,498 NVN shaders compile with the Windows Metal compiler. The latest IPA has the SDK 8.3.1 address-region fix for its first crash. |
+| **Checked on Windows** | All 134 app sources compile against the iPhoneOS 27.1 SDK, and `ld64.lld` links the app with no undefined symbols. The shader chain's translator matches upstream's lock. Unit tests pass (`python win/tests/test_win.py`). |
+| **Needs a Mac** | Games whose shaders exist only at run time, which upstream gets by booting the game in its Mac host: GLSLC capture, Vulkan capture, Unreal / Oodle decoding. See [Which games build on Windows](#which-games-build-on-windows). |
 
-## Community front ends
+The PC this was built and tested on:
 
-Community projects build on nxnative with tools to turn your games into apps for your iPhone, iPad or Mac without the command line, and libraries to organize and launch them. They are separate projects: questions and bugs about them go to their own pages.
+| Tool | Version |
+|---|---|
+| Windows | 11 Pro (x64) |
+| Python | 3.15 |
+| LLVM (clang, ld64.lld) | 23.1.4 |
+| .NET SDK | 10.0.403 |
+| Vulkan SDK (spirv-cross, glslangValidator) | 1.4.363.0 |
+| zstd | 1.5.7 |
+| Metal Developer Tools for Windows | 6.2 (`Apple metal version 32023.850`) |
+| iPhoneOS SDK | 27.1, from `Xcode_27.1.xip` |
 
-- [NX2Apple](https://github.com/LNPANDY/NX2Apple) — Mac builder with a shared iPhone/iPad game library.
-- [NX Play](https://github.com/varyform/nx-native-wrapper) — Mac library with device installs and save sync.
-- [NxNative Launcher](https://github.com/rennan101us/nxnative_Launcher) — Mac launcher with guided builds and controller mapping.
-- [nxnative Easy](https://github.com/nalancer08/nxnative-easy) — Mac game library with guided builds, iPhone and iPad installation and signature renewal, and iCloud save sync.
-- [LumaNX](https://github.com/Xc1Ym/LumaNX) — Mac game builder with IPA export.
-- [Cartouche](https://github.com/cartouche-app/Cartouche) — iPhone and iPad game library with storage installs, signature renewal and save sync, plus a Mac builder and launcher.
-- [nxCompile](https://github.com/LowRezBandit/nxcompile) — Mac builder with batch builds, live logs, icon handling and `env.txt` editing.
-- [nxLaunch](https://github.com/LowRezBandit/nxlaunch) — Fullscreen TV-mode Mac launcher with controller navigation, themes, audio and haptics.
-- [Console](https://github.com/vTanco/nxnative-console) — Controller-driven Mac TV launcher with per-game settings, mods, cheats and player profiles.
-- [Native Tactics](https://github.com/nativetactics/native-tactics) — Mac builder and game library with one-click nxnative setup, Switch 1/2 filtering, save import/sync and achievements.
-- [Cartridge](https://github.com/Eriksrevenge1/cartridge) — Mac library and builder (nxnative fork) with a controller-driven full-screen mode, per-game settings, mods, cheats, and iPhone and iPad installation.
+## What you need
 
-## Requirements
+- **A Windows 10 or 11 PC (x64)** with free disk space of about twice your NSPs plus 10 GB. The SDK and tools take about 5 GB more.
+- **An iPhone or iPad on iOS / iPadOS 26 or later.** Upstream recommends an **A17 Pro or newer** iPhone, or an **M1 or newer** iPad: most 3D games ship BC-compressed textures that older Apple GPUs cannot read. 2D games such as Balatro also run on older chips (tested on an A16).
+- **Your own game dump** (NSP, XCI, NSZ or XCZ: the base game, plus its update and DLC if you have them) and **your own `prod.keys`**.
+- **A free Apple ID**, for two downloads from Apple (below) and for signing with Sideloadly.
 
-- **Mac:** Apple silicon, macOS 26.6 or later. Building games requires Xcode 27.0 or later (Xcode 27.2 recommended/tested).
-- **iPhone:** A17 Pro chip or later, with iOS 26 or later.
-- **iPad:** M1 chip or later, with iPadOS 26 or later.
+## One-time setup
 
-The games' textures are BC-compressed, which older iPhones cannot read. Switch 2 builds are tested on the Mac; check each game's note for device-specific validation.
+### 1. Tools from winget and pip
 
-For a game without a profile, the script writes a survey and tries a provisional build with guessed settings. That build may not start; see [Port another game](docs/development.md#port-another-game).
-
-## How to play
-
-A minimal macOS GUI ([`gui/`](gui/README.md), prebuilt `.dmg` in [Releases](https://github.com/seedds/nxnative/releases)) is provided as a bare-minimum alternative to the command line. For a fuller library or launcher experience, see the [community front ends](#community-front-ends) above.
-
-For a Switch 2 game, follow the [Switch 2 build instructions](#switch-2-games) with a `.nup` file or a dump folder.
-
-### Build from the command line
-
-You need a Mac with macOS 26.6 or later, [Xcode](https://developer.apple.com/download/all/?q=Xcode%2027.2) 27.2 (recommended; Xcode 27.0 or later minimum), [Homebrew](https://brew.sh) and an arm64 build of Python 3.12 or newer. To build an IPA, install Xcode's iOS platform (Xcode → Settings → Components).
-
-The shaders are tested with Xcode 27.2's Metal compiler (minimum: Xcode 27.0 / Metal 32023.920; other versions at or above the minimum build with a note). Select Xcode before step 1: `sudo xcode-select -s /Applications/Xcode.app`. With several Xcode versions installed, name the recommended one `Xcode-27.2.app` and select it with `sudo xcode-select -s /Applications/Xcode-27.2.app`.
-
-**1. Install the tools** (only once), in Terminal:
+Open **PowerShell** and run:
 
 ```
-xcodebuild -downloadComponent MetalToolchain
-git clone https://github.com/seedds/nxnative.git && cd nxnative
-brew install xcodegen zstd glslang
-python3 -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+winget install --id LLVM.LLVM -e
+winget install --id Microsoft.DotNet.SDK.10 -e
+winget install --id KhronosGroup.VulkanSDK -e
+winget install --id Meta.Zstandard -e
+python -m pip install lz4 capstone fonttools pillow "backports.zstd; python_version < '3.14'"
 ```
 
-**2. Put your Switch 1 game in a folder.** Include any updates and DLC you want to pack. The script reads `.nsp`, `.xci`, `.nsz` and `.xcz` files.
+You need Python 3.10 or later from [python.org](https://www.python.org/downloads/). Check "Add python.exe to PATH" when you install it.
+
+### 2. Two downloads from Apple
+
+Sign in at [developer.apple.com/download](https://developer.apple.com/download/all/) with your Apple ID:
+
+1. **Metal Developer Tools for Windows** (version 5.x or 6.x). Install it anywhere, for example `E:\ProjectIOS\Metal Developer Tools`. It compiles the shader libraries.
+2. **Xcode 26 or 27** (`Xcode_27.1.xip`, about 2 GB). Only its iPhoneOS SDK is used. Extract it once (one to two minutes):
+
+   ```
+   cd E:\ProjectIOS\nxnative-win
+   python win\sdk\extract_xip.py E:\ProjectIOS\Xcode_27.1.xip
+   ```
+
+   The SDK lands in `win\sdk\out\iPhoneOS.sdk`. Copying `iPhoneOS.sdk` from a Mac works too.
+
+Apple's Xcode and Apple SDKs Agreement covers these files. Read it before you use them on non-Apple hardware.
+
+### 3. Get this repository
 
 ```
-~/Games/MarioWonder/
-  Super Mario Bros. Wonder [010015100B514000][v0].nsp
-  Super Mario Bros. Wonder [010015100B514800][v327680].nsp
+git clone https://github.com/zenvyzenshiro/NXNativeWindows.git E:\ProjectIOS\nxnative-win
 ```
 
-**3. Build**, with your game folder and your `prod.keys`:
+Keep the checkout's line endings as they are. `.gitattributes` turns Git's CRLF conversion off, because the shader chain hashes source bytes.
 
-```
-python3 scripts/build_ipa_from_nsp.py ~/Games/MarioWonder -k ~/keys/prod.keys
-```
+### 4. Tell the build where the tools are
 
-For a Mac app, add `--platform mac-app` and open the resulting `.app` in Finder. By default, the script saves the IPA or Mac app in the game's folder. See [The packing script in detail](docs/development.md#the-packing-script-in-detail) for all options.
+Copy `win\toolchain.example.json` to `win\toolchain.json` and fix the paths. Tools in their default install folders are found without it. For example:
 
-The first build takes 30–60 minutes and needs about twice the game's size plus 10 GB of free disk space. Rebuilding is much faster.
-
-### Install
-
-Install the IPA on your iPhone or iPad with a sideloading tool such as AltStore, Sideloadly or LiveContainer. If your tool offers **Increased Memory Limit**, turn it on: the bigger games need it. Note that LiveContainer disables Game Mode and caps apps at ~6 GB even on 12 GB iPhones (versus ~8 GB when installed directly, e.g. with `--prepare-xcode` and Xcode or a tool that enables Game Mode / Increased Memory Limit); for the heaviest games (such as *Ocarina of Time*), install directly rather than through LiveContainer.
-
-Game too big to install? Build again with `--romfs separate`, and run the command the script prints once to copy the game files to your phone ([Quick reinstalls](docs/development.md#quick-reinstalls)). With AltServer, also add `--shader-files`: it cannot install a file of 2 GiB or more.
-
-If a sideloading tool fails to extract a large IPA, try `--prepare-xcode` and [install from Xcode](docs/development.md#build-and-run-on-a-device-with-xcode).
-
-Controls, saves and settings: [Playing](docs/playing.md).
-
-### Switch 2 games
-
-Build a Switch 2 game from one [NUP](https://github.com/a55uka/nup) container (a `.nup` file) or a dump folder. Both inputs work without `prod.keys`. If the game has no profile in this project, the script surveys it and creates a provisional profile. The resulting build may fail to boot. See [Port another game](docs/development.md#port-another-game).
-
-**From a `.nup` file**, which holds the base game, its updates and DLC in one file. Give the file, or a folder that holds it:
-
-```
-python3 scripts/build_ipa_from_nsp.py ~/Games/DonkeyKongBananza.nup --platform mac-app
+```json
+{
+  "llvm": "C:\\Program Files\\LLVM",
+  "metal_tools": "E:\\ProjectIOS\\Metal Developer Tools",
+  "ios_sdk": "E:\\ProjectIOS\\nxnative-win\\win\\sdk\\out\\iPhoneOS.sdk",
+  "spirv_cross_dir": "C:\\VulkanSDK\\1.4.363.0\\Bin",
+  "glslangValidator_dir": "C:\\VulkanSDK\\1.4.363.0\\Bin"
+}
 ```
 
-[Hyrule Warriors: Age of Imprisonment](dm/games/04003F40232DE000/README.md) is played this way: its 47 GB NUP unpacks in under five minutes. A NUP that carries the game's control data (its NACP) and icon gives the app the game's name and icon; otherwise the name comes from the game's profile and the app has no icon unless you give it one with `--icon <image>` (`ICON` in Spyder; a JPEG or PNG of any size). The script also reads [NUPs with shifted metadata numbers](docs/reference/packing.md#a-nup-icon-is-written-as-control-data).
+Every key can also be set as an environment variable `NXW_<KEY>`, for example `NXW_IOS_SDK`.
 
-A Nintendo Switch 2 Edition of a Switch 1 game can hold both of its programs in one NUP: the Switch 1 program with the game data, and the Switch 2 program, which reads that data from the Switch 1 program and its Switch 2 files from the upgrade add-on. The script packs the Switch 2 program, with the Switch 1 program's game files beside its own and the add-on as DLC; `--program 0` packs the Switch 1 program instead.
-
-A NUP without the base game can have an empty base record or omit the base record entirely. With no base record, every update must be marked `standalone_update`. In either case, the script reports that it is using the selected update as the whole game. That update needs a complete ExeFS and RomFS. If files are missing, pack a NUP with the base game. The script selects the newest update by default. Use `--package v<N>` to select another update. `v0` requires a base game. For a NUP without embedded DLC, pass `--aoc-dir <folder>` with numbered DLC RomFS images (`1.img`, `2.img`, …) ([Separate DLC for a NUP](docs/reference/packing.md#separate-dlc-for-a-nup)).
-
-**From a folder of files**. The script expects this layout (`updates` and `dlc` are optional):
+### 5. Check everything
 
 ```
-~/Games/DonkeyKongBananza/
-  base/exefs/                     main, main.npdm, sdk, rtld
-  base/romfs/
-  updates/458752/exefs/           the update's version, as a decimal number
-  updates/458752/romfs/           the patched RomFS, not a patch
-  dlc/040074a01bf13001/0/romfs/   the DLC's title ID
+python win\doctor.py
 ```
 
+Every line should read `[ok ]`, ending with `everything a build needs is there`. A missing tool prints where to get it.
+
+## Build an IPA with the window
+
+Double-click **`Build-IPA-GUI.bat`** in the repository folder.
+
+1. **Game files**: click the dashed box to pick your NSP / XCI files (base, update and DLC of one game), or use *Choose folder*. Each file shows as BASE, UPD or DLC with its size. *✕* removes one.
+2. **prod.keys**: click *Browse*. The window finds `prod.keys` by itself when it sits next to the game files.
+3. Click **Build IPA**. The button turns into the progress bar (stage, step, percentage). A green card then shows the IPA, and *Show in folder* opens it.
+
+Every build uses the defaults. *Details*, shown from the start, lists them:
+
+- App name: the game's own name
+- Bundle ID: `org.nxnativewindows.<title ID>`
+- Language: the game's default
+- IPA: saved next to your game files (*Change* picks another path)
+- Signing: none (Sideloadly signs the IPA when you install it)
+
+When the folder you pick also holds another game's files, the window hard-links the chosen files into a folder of their own (`<title ID>_nxw`, next to them). The pipeline packs every game file in its folder, so this keeps the games apart, and hard links take no extra disk space.
+
+## Build an IPA from a terminal
+
 ```
-python3 scripts/build_ipa_from_nsp.py ~/Games/DonkeyKongBananza --platform mac-app
+cd E:\ProjectIOS\nxnative-win
+python win\build_ipa_windows.py "E:\ProjectIOS\Games\MarioWonder" -k "E:\ProjectIOS\Games\prod.keys"
 ```
 
-You can also pass a complete update folder directly, for example `~/Games/DonkeyKongBananza/updates/458752`. The script treats a folder with `exefs/` and `romfs/` at its root as `base/`, including folders made by `nup extract`. Use `--icon <image>` (`ICON` in Spyder) to supply an icon for the app. To turn a dump folder into a NUP, run `nup pack ~/Games/DonkeyKongBananza game.nup`. See [The packing script in detail](docs/development.md#the-packing-script-in-detail) for more options.
+Put one game per folder. The IPA appears in that folder (for example `SMBWMobile.ipa`). The work folder `<title ID>_build\` stays next to it, so later builds of the same game take seconds to minutes, and each stage writes its full log to `<title ID>_build\logs\`.
 
-## Discussions
+The options are upstream's (`-h` lists them all):
 
-Use [Discussions](https://github.com/seedds/nxnative/discussions) for questions, ideas and reports on how games run on your Mac or iPhone. File bug reports in [Issues](https://github.com/seedds/nxnative/issues) and include the log. Follow frame rate, resolution and which Macs hold 60 fps in [Ocarina of Time: state on main](https://github.com/seedds/nxnative/discussions/1789).
+| Option | Effect |
+|---|---|
+| `-o D:\out\Game.ipa` | where the IPA goes |
+| `--app-name "Name"` | the name on the home screen |
+| `--bundle-id com.you.game` | another bundle ID (default `org.nxnativewindows.<title ID>`) |
+| `-l ja` | the game language packed into the app |
+| `--show-fps` / `--no-show-fps` | the frame-rate counter's default |
+| `--keep-extracted` / `--no-keep-extracted` | keep or delete the extracted game files after the build |
+| `--env-file my_env.txt` | diagnostic environment variables baked into the app |
 
-Packaged Mac and iOS apps for NVN games share new pipelines automatically and can download updated community lists from settings ([Prewarm contributions](docs/settings.md#prewarm-contributions)).
+Only `--platform ios` builds on Windows. `--prepare-xcode` and the Mac platforms need a Mac.
 
-## For developers
+## Install the IPA on your iPhone or iPad
 
-[How it works](docs/development.md) · [Game notes](dm/games/README.md#games) · [Bring-up and debugging](docs/agents/README.md) · [Front ends](docs/frontends.md) · [Contributing](CONTRIBUTING.md)
+1. Install **[Sideloadly](https://sideloadly.io/)** on Windows. When it asks, also install iTunes and iCloud from Apple's website, not the Microsoft Store versions.
+2. Connect the device, drag the `.ipa` onto Sideloadly, enter your Apple ID and press **Start**. Leave Sideloadly's *Bundle ID* and *App Name* fields empty, so the values from the build are kept.
+3. In *Advanced options*, enable **Increased Memory Limit** when Sideloadly offers it. Without it iOS gives the app about 3.4 GB and closes the bigger games; with it a recent device gives about 6 GB.
+4. On the device, turn on **Settings → Privacy & Security → Developer Mode** and restart. Then trust your Apple ID under **Settings → General → VPN & Device Management**.
+5. Open the app: the launcher appears, then press **Play**.
 
-## Acknowledgements
+With a free Apple ID the app must be signed again every 7 days.
 
-This project is built on other people's work ([licenses](dm/third_party/README.md)):
+## The launcher on the device
 
-- **[d2r-mobile](https://github.com/jhaizhou-ops/d2r-mobile)** (MIT) developed this native-execution approach, for Diablo II: Resurrected. nxnative started as a copy of its generic parts: the NSO rewriter, the host that stands in for Horizon, the NVN-on-Metal layer and the iOS app shell. Fixes go both ways.
-- **Ryujinx** (MIT): its shader translator (`Ryujinx.Graphics.Shader`, `Ryujinx.Common` and `Spv.Generator` 1.3.2, in `dm/third_party/ryujinx` with a few fixes listed in [its README](dm/third_party/ryujinx/README.md)) turns the games' shaders into SPIR-V. Its emulation of the kernel and system services is also a reference when the host's behaviour is in doubt.
-- **[Atmosphère](https://github.com/Atmosphere-NX/Atmosphere)**: its kernel, mesosphère, is the reference for Horizon's synchronization semantics (address arbiter, condition variables).
-- **[LibHac](https://github.com/Thealexbarney/LibHac)**: reads NSPs and layers updates over the base game in `dm/tools/nx_extract`.
-- **[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)**: SPIR-V to Metal Shading Language.
-- **[glslang](https://github.com/KhronosGroup/glslang)** compiles the GLSL of OpenGL games to SPIR-V for it.
-- **[MacNativeGames](https://github.com/ly05010419/MacNativeGames)** (MIT): the GPU widening of 8-bit indices and in-pass clears in `dm/gfx/nvn/nvn_mtl.m`, and the visibility-counter lowering in the shader translator.
+The settings screen before the game starts looks like upstream's original SwiftUI launcher. The game card sits on the left half and the settings on the right half, one rounded row per setting. On Windows it is drawn by [`win/ios/Launcher.m`](win/ios/Launcher.m), a UIKit port, so no Swift toolchain is needed. Choices are kept between launches.
 
-## License
+| Setting | What it does |
+|---|---|
+| **Frame rate** | *Game default*, 30 fps or 60 fps. Games with an upstream 60 fps patch (Tears of the Kingdom, Breath of the Wild, …) default to their profile's choice. |
+| **Render scale** | 50–100 % of the game's render size. It works only in games whose rewriter has a render-scale stub (Tears of the Kingdom, Breath of the Wild). In other games it is greyed out with "No effect in this game". |
+| **Frame buffering** | NVN games: may reduce stutter, adds display latency. |
+| **Console mode** | *Docked* by default. Touch games such as Balatro default to *Handheld*, because their touches reach the game only in handheld mode. |
+| **Game language** | The Switch system language, among the languages the game's control data declares. Some games (Balatro) declare only English and choose their language in their own options menu instead. |
+| **Frame-rate counter**, **Performance HUD** | on-screen FPS and Metal's HUD |
+| **Touch feedback**, **Game rumble**, **Rumble strength** | haptics |
 
-MIT ([LICENSE](LICENSE)). Third-party code keeps its own license ([dm/third_party](dm/third_party/README.md)).
+An `env.txt` in the app's Documents folder (Files app) still overrides any setting, as upstream documents.
+
+## How the Windows build works
+
+`win/build_ipa_windows.py` runs upstream's own pipeline (`scripts/build_ipa_from_nsp.py`) unchanged. Only the steps that call macOS tools are replaced, at the subprocess boundary:
+
+| Step | Upstream on a Mac | NXNative for Windows |
+|---|---|---|
+| Extract NSP / XCI (LibHac) | `nx_extract` (.NET) | the same, built with the .NET SDK for Windows |
+| Rewrite the game modules | `patch_nso.py` | the same |
+| Translate shaders (Ryujinx) | `dmsh_xlate` apphost | the same locked DLLs through `dotnet dmsh_xlate.dll`, so the chain's fingerprints still match `dmsh_chain.lock` |
+| Compile shader libraries | `xcrun metal` / `metallib` (Xcode) | Metal Developer Tools for Windows, through [`win/xcrun.py`](win/xcrun.py) (`-mios-version-min` becomes `-target air64-apple-ios…`) |
+| Build the app | `xcodegen` + `xcodebuild` | LLVM `clang -target arm64-apple-ios26.0 -isysroot iPhoneOS.sdk`, linked by `ld64.lld` ([`win/build_app.py`](win/build_app.py)) |
+| Launcher | `Launcher.swift` (SwiftUI) | [`win/ios/Launcher.m`](win/ios/Launcher.m) (UIKit, same contract) |
+| `@available` runtime | Apple's compiler-rt | [`win/ios/compat_rt.c`](win/ios/compat_rt.c) |
+| App icon | `actool` asset catalog | PNG icons in `CFBundleIcons` (Pillow) |
+| `sips`, `plutil`, `make -n` | macOS tools | Pillow, `plistlib`, the Makefile's source rules reproduced (the build stops if they change) |
+| Executable's x bit in the IPA | Unix modes | `pack_ipa.py --exec` (Windows has no Unix modes) |
+| iPhoneOS SDK | inside Xcode | [`win/sdk/extract_xip.py`](win/sdk/extract_xip.py) reads `Xcode.xip` (xar → pbzx → cpio), including Xcode 27's deduplicated archive, whose hard links hold `NULLcanary` placeholders |
+| Run-time GL shaders of LÖVE games | boot the game in the Mac host (`DM_GL_CAPTURE`) | [`win/love_shaders.py`](win/love_shaders.py) assembles the same GLSL offline from the Lua that love-nx embeds in `main`. LÖVE's defaults match upstream's capture table byte for byte, and all 31 keys an iPad run asked for match. |
+| Heap check of a new game | boot it in the Mac host | an estimate: a 2 GB application pool for games with virtual address memory, stamped into the profile |
+| Address-region cuts for an unregistered `sdk` build | added by hand per build ID | [`win/sdk_auto_cuts.py`](win/sdk_auto_cuts.py) finds them from the code (the `AddressRegionManager` constructor's node-area loads and the 1 GB alignment), only when the match is unique |
+
+[`win/pyshim/sitecustomize.py`](win/pyshim/sitecustomize.py) loads in every Python the pipeline starts. It maps `xcrun`, `dmsh_xlate`, `which`, `python3` and `bash build_ipa.sh` to their Windows counterparts, and makes `ctypes.CDLL(None)` safe. The technical notes are in [win/README.md](win/README.md).
+
+## Which games build on Windows
+
+Upstream lists about 65 playable games in its [games table](dm/games/README.md#games), with each game's tested version. On Windows:
+
+- **Most games build as on a Mac.** Examples: Super Mario Bros. Wonder, Super Mario Odyssey, Mario Kart 8 Deluxe, Zelda: Breath of the Wild and Tears of the Kingdom.
+- **LÖVE games** (Balatro) build: their run-time shaders are rebuilt offline.
+- **These still need a Mac with Apple silicon**, because one step boots the game's own code in the Mac host. The Windows build stops with a message naming the step:
+  - games that compile shaders at run time with GLSLC (Fire Emblem: Three Houses)
+  - Vulkan games that generate their shaders (Super Mario Galaxy)
+  - games with Oodle or Unreal shader archives (Pokémon Legends: Z-A, PlatinumGames' PKZ games, DRAGON QUEST XI S, …)
+- **Games without an upstream profile** (Megabyte Punch) get a provisional profile guessed from a survey. The IPA is a best effort and may not boot until the game is brought up ([docs/agents](docs/agents/README.md)).
+- **Use the tested version.** Another version builds with its own shaders, but the fixes made for the tested build (60 fps patches and others) do not apply, and the build says so.
+
+## Troubleshooting
+
+| Message or symptom | What to do |
+|---|---|
+| `doctor.py` shows `MISSING` | Install what the `get it:` line names, or set its path in `win\toolchain.json`. |
+| `run-time shader capture … needs a Mac with Apple silicon` | This game needs a Mac for one step (see above). |
+| `[RED] this IPA uses vX, which game profile … was not brought up on` | Put the update named in upstream's games table in the same folder and build again. |
+| `[RED] provisional game profile …` | The game has no upstream profile: the IPA may not boot. Send the device log (below). |
+| The app closes right after *Play* | Open the **Files** app → *On My iPhone/iPad* → the game → `log.txt` (and `log.prev.txt`), and look at its last lines. [docs/agents/symptoms.md](docs/agents/symptoms.md) indexes known messages. |
+| A 3D game closes while loading on an older device | Upstream needs an A17 Pro / M1 or newer for BC-compressed textures. Also sign with *Increased Memory Limit*. |
+| The name or bundle ID on the device differs from the build | Leave Sideloadly's *App Name* / *Bundle ID* fields empty. |
+| A stage failed | Its full log is in `<title ID>_build\logs\` next to the game files. |
+
+## Differences from upstream
+
+- **Windows build path** in [`win/`](win/), and the window `Build-IPA-GUI.bat`.
+- **Default bundle ID `org.nxnativewindows.<title ID>`** in every build path, so these apps install beside upstream-built ones.
+- **Launcher settings for every game**: Frame rate (with *Game default*), Render scale (greyed out where it does nothing), Console mode (docked by default, handheld for touch games) and Game language are always listed ([`dm/games/settings.tsv`](dm/games/settings.tsv)).
+- **Derived profiles** get a RomFS marker that their version has (Balatro v0 lacks 1.1.3's marker file).
+- **`pack_ipa.py --exec`** sets the executable's mode when packing on Windows.
+- **`.gitattributes`** keeps every file byte-identical to upstream on Windows.
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `Build-IPA-GUI.bat` | starts the window |
+| `win/gui.pyw` | the window (Tkinter, black and pink) |
+| `win/build_ipa_windows.py` | the Windows driver around upstream's NSP script |
+| `win/build_app.py` | the app build that replaces `build_ipa.sh` / Xcode |
+| `win/xcrun.py`, `win/toolchain.py` | the `xcrun` stand-in and the tool locator |
+| `win/pyshim/sitecustomize.py` | the subprocess shim loaded by every pipeline Python |
+| `win/ios/Launcher.m`, `win/ios/compat_rt.c` | the UIKit launcher and the `@available` runtime |
+| `win/love_shaders.py` | LÖVE run-time shaders, offline |
+| `win/sdk_auto_cuts.py` | address-region cuts for unregistered `sdk` builds |
+| `win/sdk/extract_xip.py` | iPhoneOS SDK from `Xcode.xip` |
+| `win/doctor.py`, `win/compile_check.py` | toolchain check; compile every app source without game files |
+| `win/tests/test_win.py` | unit tests of the Windows parts |
+| `win/TUTORIAL.md` | the step-by-step guide in Indonesian |
+| `win/README.md` | technical notes on the port |
+| everything else | upstream nxnative ([README.nxnative.md](README.nxnative.md), [docs/development.md](docs/development.md)) |
+
+Local files git ignores: `win/toolchain.json`, `win/gui_settings.json`, `win/sdk/out/` (the extracted SDK) and `win/build/`.
+
+## Updating from upstream
+
+```
+git remote add upstream https://github.com/seedds/nxnative.git
+git fetch upstream
+git merge upstream/main
+python win\tests\test_win.py
+python win\compile_check.py
+```
+
+`win/build_app.py` checks `dm/host/Makefile`'s source rules and stops with a clear message when upstream changes them.
+
+## Credits and license
+
+- **[seedds/nxnative](https://github.com/seedds/nxnative)** and everything it builds on: [d2r-mobile](https://github.com/jhaizhou-ops/d2r-mobile), Ryujinx, Atmosphère, yuzu, LibHac, SPIRV-Cross, glslang, deko3d and the libraries in `dm/third_party` (see [README.nxnative.md](README.nxnative.md#acknowledgements)).
+- **Apple's** Metal Developer Tools for Windows and iPhoneOS SDK are downloaded by each user under Apple's terms and are not part of this repository.
+- **[LLVM](https://llvm.org/)** (clang, ld64.lld) builds the app on Windows.
+
+MIT License, as upstream ([LICENSE](LICENSE)). Play only games you own, with keys from your own console.
