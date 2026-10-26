@@ -3637,6 +3637,7 @@ static const char *fps40_refused(void) {
     if (hz < 120 || hz % 120) return "the screen does not run at a multiple of 120 Hz";
     return NULL;
 }
+int dm_mem_guard(void);   // nvn_mtl.m: the memory guard level (nvn_obj.h)
 static int fps_step_cap(void) {
     if (!dm_fps_state) return fps_high() ? atomic_load(&g_high_cap) : 0;
     float t = nvn_fstep_target(dm_fps_state);
@@ -3659,6 +3660,7 @@ static int fps_step_cap(void) {
             atomic_store(&slow_was, 0);
         }
     }
+    if (c > 30 && dm_mem_guard()) c = 30;   // memory nearly full: the memory guard caps every game at 30 (nvn_mtl.m)
     return c;
 }
 static int fstep_on(void) { return fps_step_cap() != 0; }   // the host decides the steps in whole vsyncs
