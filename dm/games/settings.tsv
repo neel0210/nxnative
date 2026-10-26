@@ -62,5 +62,5 @@ DM_PSO_WARM_MAX	choice	0=No limit,3000=3000,6000=6000,12000=12000,20000=20000,30
 DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	Performance	Encode thread
 DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	Performance	Hold frames when late
 DM_METAL_HUD	toggle	-	0	always	Performance	Performance HUD
-DM_NVN_TEX_DISCARD	toggle	-	0	gfxapi:nvn	Performance	Texture memory saver	Frees the game's copy of each texture once the GPU has it; on 6 GB devices it can keep a big game from closing. Rarely, a texture may look wrong.
+DM_NVN_TEX_DISCARD	choice	auto=Automatic,1=Always,0=Off	auto	gfxapi:nvn	Performance	Texture memory saver	Frees the game's copy of each texture once the GPU has it. Automatic: only when memory runs low. Rarely, a texture may look wrong.
 DM_NVN_TBDR	toggle	-	0	gfxapi:nvn	Performance	Tile memory optimizations	Keeps render targets in the GPU's tile memory (TBDR): less GPU time and memory traffic. Experimental for games with bindless textures: a picture may break.
