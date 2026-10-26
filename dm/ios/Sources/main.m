@@ -1,5 +1,6 @@
 // iOS App entry: set the environment (game files, saves, shader libraries), write the host log to Documents/log.txt, create the window (front_ios.m), then run the host's dm_main on a big-stack thread.
 // The game files (RomFS) ship inside the App at <App>/romfs; Documents/romfs.img (one image, scripts/push_romfs.sh; its name in any letter case) or a Documents/romfs folder is also accepted (lets you swap them without reinstalling). The DLC folder aoc/ likewise: Documents/aoc, else <App>/aoc.
+// A split build (win/build_app.py, NXW_SPLIT_DATA) ships no game files: its "<Game>-data" folder (romfs/, msl/, aoc/) goes into Documents, whole or its contents; msl/ and aoc/ are taken beside the romfs/ found
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #include <pthread.h>
@@ -56,6 +57,7 @@ static NSArray<NSString *> *romfs_document_images(NSString *doc) {
     }];
     return imgs;
 }
+static NSString *g_data_root;   // the folder holding the romfs/ found (a split build's data folder, Documents, or the App); its msl/ and aoc/ are the split build's
 static NSString *romfs_locate(NSString *prog) {   // prog: a game of several programs, the running program's folder in the app (p<N>); nil otherwise
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
@@ -79,11 +81,28 @@ static NSString *romfs_locate(NSString *prog) {   // prog: a game of several pro
     }
     NSString *bundledImage = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"romfs.img"];
     NSString *documentFolder = [doc stringByAppendingPathComponent:@"romfs"];
-    if ([fm fileExistsAtPath:[documentFolder stringByAppendingPathComponent:@(DM_GAME_ROMFS_MARKER)]]) return documentFolder;
+    if ([fm fileExistsAtPath:[documentFolder stringByAppendingPathComponent:@(DM_GAME_ROMFS_MARKER)]]) { g_data_root = doc; return documentFolder; }
+    // A split build's "<Game>-data" folder copied into Documents whole: each folder directly inside Documents, in name order
+    for (NSString *n in [[fm contentsOfDirectoryAtPath:doc error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+        BOOL isdir = NO; NSString *p = [doc stringByAppendingPathComponent:n];
+        if ([n isEqualToString:@"romfs"] || [n hasPrefix:@"."] || ![fm fileExistsAtPath:p isDirectory:&isdir] || !isdir) continue;
+        NSString *d = [p stringByAppendingPathComponent:@"romfs"];
+        if ([fm fileExistsAtPath:[d stringByAppendingPathComponent:@(DM_GAME_ROMFS_MARKER)]]) { g_data_root = p; return d; }
+    }
     if (romfs_image_complete(bundledImage)) return bundledImage;
-    for (NSString *d in @[[doc stringByAppendingPathComponent:@"romfs"], [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"romfs"]])
-        if ([fm fileExistsAtPath:[d stringByAppendingPathComponent:@(DM_GAME_ROMFS_MARKER)]]) return d;   // only a directory containing the game profile's romfs_marker path counts (Mario: System/Resource, the resource size table)
+    NSString *bundledFolder = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"romfs"];
+    if ([fm fileExistsAtPath:[bundledFolder stringByAppendingPathComponent:@(DM_GAME_ROMFS_MARKER)]]) { g_data_root = NSBundle.mainBundle.resourcePath; return bundledFolder; }   // only a directory containing the game profile's romfs_marker path counts (Mario: System/Resource, the resource size table)
     return nil;
+}
+
+// <data root>/<name> when it exists and is not empty (a split build's msl/ and aoc/), else <App>/<name>
+static NSString *data_dir(NSString *name) {
+    NSString *res = NSBundle.mainBundle.resourcePath;
+    if (g_data_root && ![g_data_root isEqualToString:res]) {
+        NSString *p = [g_data_root stringByAppendingPathComponent:name];
+        if ([[NSFileManager.defaultManager contentsOfDirectoryAtPath:p error:nil] count]) return p;
+    }
+    return [res stringByAppendingPathComponent:name];
 }
 
 // Add-on content (DLC): each DLC's RomFS image at <dir>/<index>.img (or a legacy <index>/ folder). Like the game files, Documents/aoc comes before <App>/aoc.
@@ -92,7 +111,14 @@ static void aoc_locate(void) {
     if (getenv("DM_AOC_DIR")) return;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
-    for (NSString *d in @[[doc stringByAppendingPathComponent:@"aoc"], [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"aoc"]]) {
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    if (g_data_root && ![g_data_root isEqualToString:doc] && ![g_data_root isEqualToString:NSBundle.mainBundle.resourcePath]) {
+        NSString *p = [g_data_root stringByAppendingPathComponent:@"aoc"];   // a split build's DLC, beside its romfs/
+        if ([[fm contentsOfDirectoryAtPath:p error:nil] count]) [cands addObject:p];
+    }
+    [cands addObject:[doc stringByAppendingPathComponent:@"aoc"]];
+    [cands addObject:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"aoc"]];
+    for (NSString *d in cands) {
         BOOL dir = NO;
         if (![fm fileExistsAtPath:d isDirectory:&dir] || !dir) continue;
         setenv("DM_AOC_DIR", d.fileSystemRepresentation, 0);
@@ -236,7 +262,10 @@ static int boot_env(void) {
     if (!getenv("DM_LANG") && [lang isKindOfClass:NSString.class] && lang.length) setenv("DM_LANG", lang.UTF8String, 0);
     fprintf(stderr, "boot: game language %s\n", getenv("DM_LANG") ?: "en-US");
     NSString *dm = program_env();
-    if (!dm) { romfs_identity_report(doc); fprintf(stderr, "boot: game files not found (Documents/romfs.img, Documents/romfs or <App>/romfs)\n"); dm_session_events_end_boot_failed(); return 0; }
+    if (!dm) { romfs_identity_report(doc); fprintf(stderr, "boot: game files not found (Documents/romfs.img, Documents/romfs, Documents/<folder>/romfs or <App>/romfs)\n"); dm_session_events_end_boot_failed(); return 0; }
+    if (g_data_root && [g_data_root hasPrefix:doc])   // a split build's game files in Documents stay out of device backups too
+        for (NSString *d in @[[g_data_root stringByAppendingPathComponent:@"romfs"], data_dir(@"msl"), data_dir(@"aoc")])
+            if ([d hasPrefix:doc] && [fm fileExistsAtPath:d]) [[NSURL fileURLWithPath:d isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
     setenv("DM_SAVE", [doc stringByAppendingPathComponent:@"save"].fileSystemRepresentation, 0);
     setenv("DM_TEMP", [doc stringByAppendingPathComponent:@"temp"].fileSystemRepresentation, 0);
     setenv("DM_ALBUM_DIR", [doc stringByAppendingPathComponent:@"album"].fileSystemRepresentation, 0);   // local album screenshots (hle_album.c), visible in Files; created lazily on first save
@@ -321,7 +350,8 @@ static NSString *program_env(void) {
     NSString *sib = [(prog ? [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:prog] : NSBundle.mainBundle.resourcePath) stringByAppendingPathComponent:@"romfs_programs"];
     if ([fm fileExistsAtPath:sib]) setenv("DM_ROMFS_PROGRAMS", sib.fileSystemRepresentation, 0);
     setenv("DM_NVN_SHMAP", [dmdir stringByAppendingPathComponent:@"shader_map.tsv"].fileSystemRepresentation, 0);
-    setenv("DM_MSL_DIR", msl.fileSystemRepresentation, 0);
+    setenv("DM_MSL_DIR", (!prog ? data_dir(@"msl") : msl).fileSystemRepresentation, 0);   // a split build keeps the shader libraries with the game files
+    fprintf(stderr, "boot: shader libraries %s\n", getenv("DM_MSL_DIR"));
     NSString *control = [dmdir stringByAppendingPathComponent:@"control.nacp"];   // the game's control data (build_ipa.sh program_tables; hle_fs.c control_read)
     if ([fm fileExistsAtPath:control]) setenv("DM_CONTROL_NACP", control.fileSystemRepresentation, 0);
     return dmdir;
