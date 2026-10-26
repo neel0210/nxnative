@@ -131,6 +131,26 @@ static UILabel *value_label(NSString *text) {
     return l;
 }
 
+// Increased Memory Limit: whether the signature the app was installed with carries com.apple.developer.kernel.increased-memory-limit (true). Read from the entitlements blob in the
+// executable's own code signature, which is what iOS goes by: a signing tool for a free Apple ID (SideStore, AltStore) drops the entitlement, a paid developer account keeps it
+static int increased_memory_limit(void) {
+    static int v = -1;
+    if (v >= 0) return v;
+    NSData *d = [NSData dataWithContentsOfFile:NSBundle.mainBundle.executablePath options:NSDataReadingMappedIfSafe error:nil];
+    NSData *key = [@"com.apple.developer.kernel.increased-memory-limit</key>" dataUsingEncoding:NSUTF8StringEncoding];
+    v = 0;
+    if (d.length) {
+        NSRange r = [d rangeOfData:key options:NSDataSearchBackwards range:NSMakeRange(0, d.length)];   // the signature is at the end of the file
+        if (r.location != NSNotFound) {
+            NSUInteger at = NSMaxRange(r), n = MIN((NSUInteger)64, d.length - at);
+            NSString *after = [[NSString alloc] initWithData:[d subdataWithRange:NSMakeRange(at, n)] encoding:NSASCIIStringEncoding];
+            v = [[after stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] hasPrefix:@"<true/>"];
+        }
+    }
+    fprintf(stderr, "launcher: Increased Memory Limit %s (the app's signature)\n", v ? "on" : "off");
+    return v;
+}
+
 // ---- the settings: one section per setting, as SwiftUI's Form draws a Section per row ----
 @interface DmSettingsVC : UITableViewController
 @property (strong) DmLauncherModel *m; @property (strong) NSTimer *timer; @property (strong) UILabel *memory;
@@ -146,15 +166,17 @@ static UILabel *value_label(NSString *text) {
 }
 - (void)dealloc { [self.timer invalidate]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return self.m.settings.count + 1; }
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)sec { return 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)sec { return sec == (NSInteger)self.m.settings.count ? 2 : 1; }   // the last section: Memory available, Increased Memory Limit
 - (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)sec { return sec == 0 ? 20 : 12; }
 - (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)sec { return [UIView new]; }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)sec {
-    if (sec >= (NSInteger)self.m.settings.count) return nil;
+    if (sec >= (NSInteger)self.m.settings.count)
+        return increased_memory_limit() ? nil : @"Increased Memory Limit is off: iOS gives this app less memory, and a big game can be closed when an area loads. A free Apple ID cannot turn it on (the signing app drops it); a paid developer account can. Texture memory saver (Performance) helps meanwhile.";
     NSString *n = [self.m note:self.m.settings[sec]]; return n.length ? n : nil;
 }
 - (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)sec {
     if (sec < (NSInteger)self.m.settings.count && [self.m note:self.m.settings[sec]].length) return UITableViewAutomaticDimension;
+    if (sec >= (NSInteger)self.m.settings.count && !increased_memory_limit()) return UITableViewAutomaticDimension;
     return 12;
 }
 
@@ -162,6 +184,16 @@ static UILabel *value_label(NSString *text) {
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     c.selectionStyle = UITableViewCellSelectionStyleNone;
     UIView *v = c.contentView; UILayoutGuide *g = v.layoutMarginsGuide;
+    if (ip.section == (NSInteger)self.m.settings.count && ip.row == 1) {   // Increased Memory Limit: On (green) / Off (orange)
+        UILabel *l = body_label(@"Increased Memory Limit");
+        int on = increased_memory_limit();
+        UILabel *st = value_label(on ? @"● On" : @"● Off"); st.textColor = on ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
+        [v addSubview:l]; [v addSubview:st];
+        [NSLayoutConstraint activateConstraints:@[[l.leadingAnchor constraintEqualToAnchor:g.leadingAnchor], [l.centerYAnchor constraintEqualToAnchor:v.centerYAnchor],
+            [st.trailingAnchor constraintEqualToAnchor:g.trailingAnchor], [st.centerYAnchor constraintEqualToAnchor:v.centerYAnchor],
+            [v.heightAnchor constraintGreaterThanOrEqualToConstant:56]]];
+        return c;
+    }
     if (ip.section == (NSInteger)self.m.settings.count) {   // Memory available
         UILabel *l = body_label(@"Memory available");
         self.memory = value_label([NSByteCountFormatter stringFromByteCount:(long long)os_proc_available_memory() countStyle:NSByteCountFormatterCountStyleMemory]);
