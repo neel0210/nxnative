@@ -7,6 +7,8 @@
 #import <Photos/Photos.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <mach/mach.h>
+#include <os/proc.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
 #import <AVFAudio/AVFAudio.h>
@@ -47,6 +49,7 @@ static void screen_refresh(void);
 static void front_ios_audio_watch(void);
 static void front_ios_audio_mute_changed(void);
 static UILabel *front_ios_fps_label(void);
+static int g_hud;   // DM_METAL_HUD: the counter grows into a HUD (front_ios_fps_label)
 
 @interface DmGameView : UIView
 @property (nonatomic) CGFloat maxPixelWidth;   // 0: the screen's own pixels; a TV caps the drawable at 1920 across (tv_attach)
@@ -203,14 +206,14 @@ static void launcher_done(void) { [g_root startGame]; }
     dm_prewarm_upload_schedule();
     [self.view addSubview:self.game];
     g_layer = (CAMetalLayer *)self.game.layer;
-    if (getenv("DM_METAL_HUD") && atoi(getenv("DM_METAL_HUD"))) { g_layer.developerHUDProperties = @{@"mode": @"default"}; LOG("front end: Metal performance HUD on (DM_METAL_HUD)"); }   // Apple's HUD over the game: frame rate, frame and GPU time, memory
+    if (getenv("DM_METAL_HUD") && atoi(getenv("DM_METAL_HUD"))) { g_layer.developerHUDProperties = @{@"mode": @"default"}; LOG("front end: performance HUD on (DM_METAL_HUD)"); }   // fps, GPU time, memory and what is left before the limit, in the counter (front_ios_fps_label); Apple's HUD needs MTL_HUD_ENABLED before the first Metal device
     else if (front_ios_hud_enabled_from_saved_choice()) g_layer.developerHUDProperties = @{@"mode": @"disabled"};   // the launcher switched off a HUD enabled by the saved choice
     dm_haptics_apple_init();
     self.pad = dm_gamepad_view(self.view.bounds);
     self.pad.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:self.pad];
-    const char *fps = getenv("DM_SHOW_FPS");
-    [self showFPS:fps ? atoi(fps) != 0 : [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DMShowFPS"] boolValue]];
+    const char *fps = getenv("DM_SHOW_FPS"), *hud = getenv("DM_METAL_HUD");
+    [self showFPS:(hud && atoi(hud) != 0) || (fps ? atoi(fps) != 0 : [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DMShowFPS"] boolValue])];   // DM_METAL_HUD grows the counter into the HUD
     [self.view setNeedsLayout]; [self.view layoutIfNeeded];
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     tv_attach();   // a TV connected while the launcher showed
@@ -248,7 +251,7 @@ static void launcher_done(void) { [g_root startGame]; }
     if (self.fps) {   // the top row's free stretch: right of DmGamepad.m's L3 key (102 + 17 of its units from the safe edge), level with − / + (22 units down); u is its unit
         CGRect s = CGRectIntersection(layout.controls, UIEdgeInsetsInsetRect(b, gameInsets));
         CGFloat u = layout.separated ? MIN(MIN(s.size.height / 430.0, s.size.width / 700.0), 1.3) : MIN(b.size.height / 430.0, 1.3);
-        self.fps.frame = CGRectMake(floor(CGRectGetMinX(s) + 130 * u), floor(CGRectGetMinY(s) + 22 * u - 11), 64, 22);
+        self.fps.frame = CGRectMake(floor(CGRectGetMinX(s) + 130 * u), floor(CGRectGetMinY(s) + 22 * u - 11), g_hud ? 330 : 64, 22);
     }
 }
 - (void)showFPS:(BOOL)on {   // the frame-rate counter: DM_SHOW_FPS at Play, then the in-game menu
@@ -421,7 +424,11 @@ static void front_ios_power_watch(void) {
 // On when the IPA was built with it (the NSP script's SHOW_FPS / --show-fps → DMShowFPS in Info.plist); DM_SHOW_FPS=0 / 1 (the launcher, Documents/env.txt) overrides that without a rebuild,
 // and the in-game menu turns it on and off ([DmRootVC showFPS:])
 uint64_t mtl_present_count(void);
+double mtl_gpu_ms(uint64_t f);
+// DM_METAL_HUD (g_hud): the counter also shows the GPU time of a recent frame, the app's memory and what is left before iOS's limit (Apple's own HUD needs MTL_HUD_ENABLED before the
+// first Metal device, which the host makes during its early loading, before the launcher sets the switch: it never appeared from the launcher)
 static UILabel *front_ios_fps_label(void) {
+    const char *h = getenv("DM_METAL_HUD"); g_hud = h && atoi(h) != 0;
     UILabel *l = [UILabel new];
     l.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold]; l.textColor = UIColor.whiteColor; l.textAlignment = NSTextAlignmentCenter;
     l.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45]; l.layer.cornerRadius = 6; l.layer.masksToBounds = YES; l.userInteractionEnabled = NO;
@@ -429,7 +436,17 @@ static UILabel *front_ios_fps_label(void) {
     __block uint64_t n0 = mtl_present_count(); __block double t0 = CACurrentMediaTime();
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
         (void)t; uint64_t n = mtl_present_count(); double now = CACurrentMediaTime();
-        if (now - t0 < 1.5) l.text = [NSString stringWithFormat:@"%.0f fps", (n - n0) / (now - t0)];   // a longer span is the time in the background: no reading
+        if (now - t0 < 1.5) {   // a longer span is the time in the background: no reading
+            double fps = (n - n0) / (now - t0);
+            if (!g_hud) l.text = [NSString stringWithFormat:@"%.0f fps", fps];
+            else {
+                task_vm_info_data_t vi; mach_msg_type_number_t c = TASK_VM_INFO_COUNT; double used = 0;
+                if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &c) == KERN_SUCCESS) used = vi.phys_footprint / 1073741824.0;
+                double left = os_proc_available_memory() / 1073741824.0, gpu = n > 8 ? mtl_gpu_ms(n - 4) : -1;
+                l.text = [NSString stringWithFormat:@" %.0f fps · GPU %@ · %.2f GB · %.2f GB left ", fps, gpu >= 0 ? [NSString stringWithFormat:@"%.1f ms", gpu] : @"--", used, left];
+                l.textColor = left < 0.25 ? UIColor.systemRedColor : left < 0.5 ? UIColor.systemOrangeColor : UIColor.whiteColor;   // red: iOS is about to close the app
+            }
+        }
         n0 = n; t0 = now;
     }];
     LOG("front end: frame-rate counter on");
