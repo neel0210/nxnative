@@ -146,6 +146,8 @@ static void launcher_done(void) { [g_root startGame]; }
     front_ios_notify_setup();
     if (!front_ios_boot_ok()) {   // No game files: show a hint and do not start the host
         const char *why = front_ios_boot_message();
+        __attribute__((weak)) void nxw_show_data_help(UIViewController *root);   // win/ios/DataHelp.m (Windows builds): where a split build's data folder goes, step by step
+        if (!why && nxw_show_data_help) { nxw_show_data_help(self); return; }
         [self showHint:why ? [NSString stringWithFormat:@"Game files unusable.\n%s", why] : @"Game files not found.\n\nCopy the game's data folder (romfs, msl, aoc) into this App's Documents with the Files app or the Apple Devices app, then fully close and reopen the App."]; return;
     }
     front_ios_audio_watch();

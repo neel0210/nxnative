@@ -94,7 +94,7 @@ static NSString *romfs_locate(NSString *prog) {   // prog: a game of several pro
     if ([fm fileExistsAtPath:[bundledFolder stringByAppendingPathComponent:@(DM_GAME_ROMFS_MARKER)]]) { g_data_root = NSBundle.mainBundle.resourcePath; return bundledFolder; }   // only a directory containing the game profile's romfs_marker path counts (Mario: System/Resource, the resource size table)
     return nil;
 }
-
+int nxw_data_found(void) { return romfs_locate(nil) != nil; }   // win/ios/DataHelp.m's "Check again"
 // <data root>/<name> when it exists and is not empty (a split build's msl/ and aoc/), else <App>/<name>
 static NSString *data_dir(NSString *name) {
     NSString *res = NSBundle.mainBundle.resourcePath;
