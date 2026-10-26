@@ -719,10 +719,11 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             bool bounded = context.HostCapabilities.MetalImageAtomics;
             // CAS is a native texture compare-exchange on Metal (SPIRV-Cross loops
             // atomic_compare_exchange_weak into a strong one), so it takes the same guard.
-            if (bounded && ((texOp.Flags & TextureFlags.AtomicBoundsMask) != 0 ||
-                texOp.Flags.HasFlag(TextureFlags.AtomicPredicateResult)))
+            // The other bound modes (TRAP, clamp) take the IGN guard below: an access outside the image does nothing and
+            // returns 0 (a TRAP or clamp access reads no texel here either), which lets Octopath Traveler 0's shaders translate
+            if (bounded && texOp.Flags.HasFlag(TextureFlags.AtomicPredicateResult))
             {
-                throw new NotSupportedException("Metal image atomics require IGN without a predicate result; TRAP semantics are not implemented.");
+                throw new NotSupportedException("Metal image atomics do not support a predicate result.");
             }
             // Metal's texture atomics (MSL 3.1) cover buffer, 2D, 2D-array and 3D textures of
             // R32Uint / R32Sint; source 1D surfaces arrive here already normalized to 2D.
