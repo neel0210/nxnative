@@ -8246,7 +8246,7 @@ def write_packages(pkg, keys):
 
 def source_files(romfs, tag=''):
     """Physical or image-backed inputs, with portable slash-separated source labels."""
-    return sorted((os.path.join(dp, f), (tag + '/' if tag else '') + os.path.relpath(os.path.join(dp, f), romfs).replace(os.sep, '/'))
+    return sorted((os.path.join(dp, f).replace(os.sep, '/'), (tag + '/' if tag else '') + os.path.relpath(os.path.join(dp, f), romfs).replace(os.sep, '/'))   # '/' on every host: the paths sort and name packages as on a Mac
                   for dp, _, fs in os.walk(romfs) for f in fs)
 
 
