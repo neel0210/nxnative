@@ -37,8 +37,8 @@ Apple, or any game publisher.
 - **Jet-black builder window** — pick game files and `prod.keys`, choose single IPA or
   app + data folder, press Build. The button is the progress bar; staging and builds run off the
   UI thread, so the window never freezes.
-- **Windows executable** — `win\build_exe.bat` packages the builder GUI into an optimised
-  `nxnative-builder.exe` (see [Quick start](#quick-start)).
+- **Windows executable** — `win\build_exe.bat` (or `./build.sh` in Git Bash) packages the
+  builder GUI into an optimised `nxnative-builder.exe` (see [Quick start](#quick-start)).
 - **Fast rebuilds** — verified pack reuse on NTFS, link/sign caching, compile caching, and
   write-if-changed generated files. A no-change rebuild does not redo finished work.
 - **All cores minus one** — compile, shader, scan, and hash jobs use every CPU core except one,
@@ -136,6 +136,13 @@ win\build_exe.bat
 win\dist\nxnative-builder\nxnative-builder.exe
 ```
 
+In Git Bash (or on Linux/macOS, where it produces a native binary for that OS instead —
+PyInstaller cannot cross-compile), the same build is:
+
+```sh
+./build.sh            # add --clean for a full rebuild, --python PATH to pick the Python
+```
+
 The exe is the builder window; it drives this repository checkout (found beside/above the exe,
 or via `NXW_REPO`) under your PC's Python 3.12+ (`NXW_PYTHON` names it). It is unsigned, so
 Windows SmartScreen may ask once.
@@ -205,6 +212,7 @@ mask. Your power plan is never read for changes or modified.
 |---|---|
 | `Build-IPA-GUI.bat` | starts the builder window |
 | `win/gui.pyw` | the jet-black builder window (Tkinter) |
+| `build.sh` | same exe build from Git Bash / Linux / macOS (`--clean`, `--python PATH`) |
 | `win/build_exe.bat` / `win/build_exe.ps1` | builds the optimised `nxnative-builder.exe` |
 | `win/build_ipa_windows.py` | the Windows driver around upstream's NSP pipeline |
 | `win/build_app.py` | the app build that replaces `build_ipa.sh` / Xcode |

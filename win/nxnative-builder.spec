@@ -1,5 +1,5 @@
 # PyInstaller spec for nxnative-builder.exe: win/gui.pyw as a windowed, onedir executable.
-# Build it with win/build_exe.ps1 (or build_exe.bat), not by hand: the script pins the dependencies
+# Build it with win/build_exe.ps1 (or build_exe.bat, or ./build.sh), not by hand: the script pins the dependencies
 # (win/requirements-build.txt), puts dist/ and the work folder in the right places and smoke-checks the exe.
 #
 # Onedir, not onefile: onefile unpacks the whole bundle to a temp folder on every start (slow, and a
