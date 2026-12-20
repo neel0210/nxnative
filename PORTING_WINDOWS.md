@@ -3,7 +3,7 @@
 Branch `windows`, based on upstream `seedds/nxnative` main `6870c56f`
 (2026-12-20), with the Windows work of the `zenvyzenshiro/NXNativeWindows`
 fork cherry-picked on top (53 of its 54 non-merge commits; see below).
-Local branch only; nothing pushed.
+Pushed to the `neel0210/nxnative` fork, where `windows` is the default branch.
 
 ## What "Windows" means here — read this first
 
@@ -107,6 +107,67 @@ lock, FS path-lock scope + overlay negative cache, save-commit lock
 scope, BC-soft partial re-upload, PSO prebuild budget on 6 GB devices,
 all-interactive QoS vs sustained thermals. Present pacing itself lives
 in `dm/gfx/nvn/nvn_mtl.m` and was not audited beyond upload call sites.
+
+## Improvement pass (2026-12-20, after `d87e91e9`)
+
+Ranked answers to "what can we do to improve it", biggest first, and what
+landed:
+
+1. **NTFS pack reuse** — done. `pack_ipa.py` reuse modes: APFS trusted
+   fingerprint, NTFS/ReFS verified (fingerprint + CRC32 of the source
+   against the old IPA's central directory, restat after), other file
+   systems off. Stored entries are not reused on NTFS (verify+copy is
+   more I/O than a fresh stored copy); the kept-prefix run stays
+   APFS-clone-only, so NTFS rewrites the prefix but skips deflate.
+   Measured synthetic 158 MiB: 0.97 s reuse vs 1.70 s full pack,
+   identical archive hash. `os.pread` (absent on Windows) replaced.
+2. **All cores minus one** — done. `win/cores.py`: `cpu_jobs()` =
+   max(1, cores-1) for compile/shader/scan/hash work, `io_jobs()` =
+   min(16, 2x cpu) for link/copy pools so the disk is not
+   oversubscribed, RAM cap stays (~1 shader worker/GiB). One core is
+   left for the OS and GUI. `NXW_CORES` overrides.
+3. **Power distribution** — done, without fighting user settings: on
+   battery (definite AC-offline) CPU jobs halve; the build process
+   runs at BELOW_NORMAL priority on Windows (`NXW_PRIORITY=normal`
+   opts out) so the desktop stays responsive; no affinity pinning —
+   on hybrid P/E CPUs the Windows scheduler places threads better
+   than a static mask, and `cores.hybrid_counts()` only reports the
+   P/E split (doctor line). Power plan itself is never changed.
+4. **No-change rebuild cost** — done: `Gen/` no longer wiped and
+   generated files are write-if-changed (the wipe defeated the compile
+   cache every build), `.incbin` deps tracked, source sidecar hashes
+   for touched-identical files, `compat_rt.o` compile-if-stale, and a
+   keyed link+sign cache (hit = hard link, no relink, no re-sign).
+5. **GUI staging** — done: staging copies run off the UI thread with
+   progress and cancel, chunked via `.partial` + rename; same-size
+   staged files are identity-checked (samefile, or size+mtime_ns)
+   instead of trusted by size alone.
+6. **Serial scans** — done where cheap: mods module build IDs read
+   from headers with lazy image load, Oodle decoder search single
+   pass (32 MiB text 2.22 s -> 0.73 s), `glslc_done` header-only.
+   `win/glslc_emu.py` is wired-dead but validated WIP (Portal), now
+   quarantine-marked instead of deleted; git history is not the only
+   copy of that knowledge. Fork-pool guardrails: preset
+   `DMSH_PROCS>0` / `DM_REWRITE_J>1` clamp with a warning instead of
+   crashing on Windows.
+7. **Windows exe** — `win/build_exe.bat` (or `build_exe.ps1 -Clean`)
+   builds `win/dist/nxnative-builder/nxnative-builder.exe`: PyInstaller
+   onedir (onefile self-extraction is slow and AV-prone), no console,
+   optimize=2, UPX off (AV/DLL risk), version info, pinned deps in
+   `win/requirements-build.txt`, venv, import checks, smoke check.
+   The exe is the GUI; the pipeline still needs this checkout and a
+   system Python 3.12+ (it spawns scripts as programs). No `.ico`
+   exists in the repo yet, so the exe carries the default icon.
+
+Still open, ranked: real Windows end-to-end build + exe build on a
+Windows PC (the only proof for kernel32 paths, PyInstaller output,
+AV behaviour); spawn-pool extraction for `patch_nso` (single huge
+module rewrites on one core; medium effort, byte-identical proof
+needed); `dmsh_build` spawn extraction only if profiling shows
+GIL-bound shader finishes; Oodle job sharding for UE archives;
+runtime structural items needing device A/B (listed above); fork
+merge-only deltas; translator invocation recon; README sync
+paragraph rewrite.
 
 ## Verification done (Linux VM, 2026-12-20)
 
