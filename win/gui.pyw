@@ -3,15 +3,45 @@
 # It runs the same pipeline as the command line (python win/build_ipa_windows.py <folder> -k <keys> --progress json) with the pipeline's defaults
 # (app name, bundle ID org.nxnativewindows.<title ID>, language, frame-rate counter) and shows its JSON progress events.
 # The pipeline packs every game file in one folder; when the picked files share their folder with other games' files, they are hard-linked (copied on another drive)
-# into a folder of their own first. Start: double-click Build-IPA-GUI.bat in the repository root, or this file (pythonw).
+# into a folder of their own first. That staging runs off the UI thread (a cross-drive copy of a whole game must not freeze the window) and can be cancelled.
+# Start: double-click Build-IPA-GUI.bat in the repository root, this file (pythonw), or the built nxnative-builder.exe (win/README.md, "Windows executable"):
+# the exe is this window only -- the pipeline spawns `sys.executable <script>.py` and `-c` throughout, so it still runs under the PC's own Python 3.12+
+# against a repository checkout the exe finds beside/above itself (or in NXW_REPO); the repository is not bundled into the exe.
 import json, math, os, queue, re, shutil, subprocess, sys, threading, time, tkinter as tk
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 
-WIN = Path(__file__).resolve().parent
-REPO = WIN.parent
-sys.path.insert(0, str(WIN))
-SETTINGS = WIN / 'gui_settings.json'   # the last picked files and keys (this PC only; git ignores it)
+GUI_VERSION = '1.0.0'
+FROZEN = bool(getattr(sys, 'frozen', False))   # running as the PyInstaller exe (win/nxnative-builder.spec)
+
+
+def _is_repo(p):
+    return (p / 'win' / 'build_ipa_windows.py').is_file() and (p / 'scripts' / 'build_ipa_from_nsp.py').is_file()
+
+
+def find_repo(start=None):
+    """The repository checkout a frozen exe drives: NXW_REPO, else the first folder at/above the exe (then the
+    working directory) holding win/build_ipa_windows.py + scripts/build_ipa_from_nsp.py. That covers the exe in
+    the repository root and the default win/dist/nxnative-builder/ layout (three folders up). None if not found."""
+    env = os.environ.get('NXW_REPO')
+    if env and _is_repo(Path(env)): return Path(env).resolve()
+    starts = [Path(start)] if start else [Path(sys.executable).resolve().parent, Path.cwd()]
+    for s in starts:
+        for d in [s, *list(s.parents)[:6]]:
+            if _is_repo(d): return d
+    return None
+
+
+if FROZEN:
+    REPO = find_repo()
+    _EXE_DIR = Path(sys.executable).resolve().parent
+    WIN = REPO / 'win' if REPO else _EXE_DIR / 'win'
+    SETTINGS = (WIN if REPO else _EXE_DIR) / 'gui_settings.json'
+else:
+    WIN = Path(__file__).resolve().parent
+    REPO = WIN.parent
+    SETTINGS = WIN / 'gui_settings.json'   # the last picked files and keys (this PC only; git ignores it)
+if WIN.is_dir(): sys.path.insert(0, str(WIN))
 GAME_EXT = ('.nsp', '.xci', '.nsz', '.xcz')
 
 # ---- theme: black and pink ----
@@ -34,6 +64,20 @@ def console_python():
     return str(exe)
 
 
+def pipeline_python():
+    """The command that runs the pipeline (a list: the py launcher takes an argument), or None.
+    Unfrozen it is this Python; frozen, sys.executable is the GUI exe, which cannot run the pipeline's
+    scripts, so the PC's own Python is found instead: NXW_PYTHON, then python/python3 on PATH (the
+    Microsoft Store stub under WindowsApps is skipped -- it opens the Store, it does not run), then py -3."""
+    if not FROZEN: return [console_python()]
+    if os.environ.get('NXW_PYTHON'): return [os.environ['NXW_PYTHON']]
+    for name in ('python', 'python3'):
+        w = shutil.which(name)
+        if w and 'windowsapps' not in w.lower(): return [w]
+    py = shutil.which('py')
+    return [py, '-3'] if py else None
+
+
 def load_settings():
     try: return json.loads(SETTINGS.read_text(encoding='utf-8'))
     except (OSError, ValueError): return {}
@@ -48,23 +92,91 @@ def title_id(files):
     return next((m.group(1).upper() for f in files if (m := re.search(r'\[([0-9A-Fa-f]{16})\]', Path(f).name))), None)
 
 
-def stage_folder(files):
-    """The folder to hand the pipeline: the files' own folder when it holds exactly these game files, else a folder of their own beside them with hard links (copies across drives)"""
+class StageCancelled(Exception):
+    """Staging was cancelled through stage_folder's cancel check; no partial file is left behind"""
+
+
+COPY_CHUNK = 8 * 1024 * 1024   # staging copies read/write in 8 MiB chunks: progress and cancel stay responsive on a whole game
+
+
+def _cancelled(cancel):
+    return bool(cancel is not None and (cancel.is_set() if hasattr(cancel, 'is_set') else cancel()))
+
+
+def _same_file(a, b):
+    """Identity for a staged file: the same file (a hard link, or the file itself), else a copy of it --
+    same size and same mtime_ns (the copy keeps both, through shutil.copystat). Size alone is not identity:
+    a different game file of the same size must not be staged in place of the picked one."""
+    try:
+        if os.path.samefile(a, b): return True
+    except OSError: pass
+    try: sa, sb = a.stat(), b.stat()
+    except OSError: return False
+    return sa.st_size == sb.st_size and sa.st_mtime_ns == sb.st_mtime_ns
+
+
+def _copy_staged(f, partial, done, total, progress, cancel):
+    """Copy f onto partial in COPY_CHUNK chunks, reporting progress(done, total, name) and honouring cancel.
+    Returns the bytes copied. The caller renames partial over the staged name only once this returns."""
+    n = 0
+    with open(f, 'rb') as src, open(partial, 'wb') as dst:
+        while True:
+            if _cancelled(cancel): raise StageCancelled(f.name)
+            chunk = src.read(COPY_CHUNK)
+            if not chunk: break
+            dst.write(chunk); n += len(chunk)
+            if progress: progress(done + n, total, f.name)
+    shutil.copystat(f, partial)   # size + mtime_ns are the identity _same_file checks next time
+    return n
+
+
+def stage_folder(files, progress=None, cancel=None):
+    """The folder to hand the pipeline: the files' own folder when it holds exactly these game files, else a folder of their own beside them with hard links (copies across drives).
+    progress(done_bytes, total_bytes, name) is called as files are linked/skipped/copied; cancel is a threading.Event or a callable returning True,
+    checked before every file and every copy chunk (StageCancelled; the .partial copy is removed, an already-staged file is left as it was).
+    Two picked files with the same name (case-insensitively: Windows folders are) are an error, never a silent overwrite."""
     files = [Path(f).resolve() for f in files]
+    seen = {}
+    for f in files:
+        if f.name.lower() in seen: raise ValueError(f'two picked files have the same name, {f.name}:\n{seen[f.name.lower()]}\n{f}\nRemove one of them.')
+        seen[f.name.lower()] = f
+    if _cancelled(cancel): raise StageCancelled(files[0].name if files else '')
+    sizes = [f.stat().st_size for f in files]
+    total = sum(sizes)
     parent = files[0].parent
-    if all(f.parent == parent for f in files) and {p.resolve() for p in parent.iterdir() if p.suffix.lower() in GAME_EXT} == set(files): return parent, None
+    if all(f.parent == parent for f in files) and {p.resolve() for p in parent.iterdir() if p.suffix.lower() in GAME_EXT} == set(files):
+        if progress: progress(total, total, '')
+        return parent, None
     tid = title_id(files)
     dst = parent / f'{(tid or files[0].stem)[:40]}_nxw'
     dst.mkdir(exist_ok=True)
     for p in dst.iterdir():
-        if p.suffix.lower() in GAME_EXT and p.name not in {f.name for f in files}: p.unlink()   # files of an earlier pick no longer chosen
-    copied = []
-    for f in files:
+        if p.name.endswith('.partial'): p.unlink()   # a cancelled/killed staging's leftovers
+        elif p.suffix.lower() in GAME_EXT and p.name not in {f.name for f in files}: p.unlink()   # files of an earlier pick no longer chosen
+    copied, done = [], 0
+    for f, size in zip(files, sizes):
+        if _cancelled(cancel): raise StageCancelled(f.name)
         t = dst / f.name
-        if t.exists() and t.stat().st_size == f.stat().st_size: continue
-        if t.exists(): t.unlink()
-        try: os.link(f, t)
-        except OSError: shutil.copy2(f, t); copied.append(f.name)
+        if t.is_dir(): raise OSError(f'{t} is a folder; remove it and build again')
+        if t.exists() and _same_file(f, t):
+            done += size
+            if progress: progress(done, total, f.name)
+            continue
+        # Link/copy onto <name>.partial, then rename over <name>: a cancel or a crash mid-copy never
+        # leaves a truncated file under the staged name, and the previous staged copy survives until then
+        partial = dst / (f.name + '.partial')
+        try:
+            try: os.link(f, partial)
+            except OSError:
+                _copy_staged(f, partial, done, total, progress, cancel); copied.append(f.name)
+            if _cancelled(cancel): raise StageCancelled(f.name)
+            os.replace(partial, t)
+        except BaseException:
+            try: partial.unlink()
+            except OSError: pass
+            raise
+        done += size
+        if progress: progress(done, total, f.name)
     return dst, copied
 
 
@@ -221,6 +333,7 @@ class App(tk.Tk):
         self.keys = self.s.get('keys', '') if Path(self.s.get('keys', '') or '.').is_file() else ''
         self.out = ''
         self.proc, self.q, self.out_ipa, self.started, self.n, self.details = None, queue.Queue(), None, 0, 1, False
+        self.staging, self.stage_cancel, self.cancelled = False, threading.Event(), False   # staging: game files are being linked/copied off the UI thread
         self._ttk(); self._build(); self._toggle_details(); self._intro(); self._refresh()
         threading.Thread(target=self._doctor, daemon=True).start()
         self.after(100, self._pump); self.after(60, lambda: dark_title_bar(self))
@@ -340,7 +453,10 @@ class App(tk.Tk):
         c.create_text(w // 2, 76, text='Click to choose your NSP / XCI files', fill=TEXT, font=(FONT, 10, 'bold'))
         c.create_text(w // 2, 96, text='NSZ and XCZ work too', fill=FAINT, font=(FONT, 9))
 
+    def _busy(self): return bool(self.proc) or self.staging   # a build running, or its files still being staged: picks and options are frozen either way
+
     def _refresh(self):
+        if self.staging: return   # the staging progress owns the button; _staged/_stage_error refresh once it ends
         for wdg in self.rows.winfo_children(): wdg.destroy()
         if not self.files:
             self.rows.pack_forget(); self.drop.pack(fill='x'); self.more.pack_forget()
@@ -372,7 +488,7 @@ class App(tk.Tk):
         what = 'The IPA and its data folder are' if self.split else 'The IPA is'
         if self.out: self.out_lbl.configure(text=f'Saves to  {self.out}'); self.out_reset.pack(side='left')
         else: self.out_lbl.configure(text=f'{what} saved next to your game files'); self.out_reset.pack_forget()
-        if not self.proc:
+        if not self._busy():
             if self.files and self.keys: self.btn.set('ready', 'Build IPA')
             else: self.btn.set('disabled', 'Add game files and prod.keys to start')
         self.after_idle(lambda: Surface.fit_all(self))
@@ -381,7 +497,7 @@ class App(tk.Tk):
     def _initial(self): return self.s.get('dir') or str(Path.home())
 
     def _add_files(self):
-        if self.proc: return
+        if self._busy(): return
         fs = filedialog.askopenfilenames(title='Choose game files', initialdir=self._initial(), filetypes=[('Switch games', '*.nsp *.xci *.nsz *.xcz'), ('All files', '*.*')])
         if fs:
             self.s['dir'] = str(Path(fs[0]).parent)
@@ -390,7 +506,7 @@ class App(tk.Tk):
             self._after_pick()
 
     def _add_folder(self):
-        if self.proc: return
+        if self._busy(): return
         d = filedialog.askdirectory(title='Choose the game folder', initialdir=self._initial())
         if not d: return
         self.s['dir'] = d
@@ -410,26 +526,29 @@ class App(tk.Tk):
         self.result.pack_forget(); self._refresh()
 
     def _remove(self, i):
-        if self.proc: return
+        if self._busy(): return
         del self.files[i]; self._refresh()
 
     def _pick_keys(self):
-        if self.proc: return
+        if self._busy(): return
         f = filedialog.askopenfilename(title='Choose prod.keys', initialdir=str(Path(self.keys).parent) if self.keys else self._initial(), filetypes=[('Keys', '*.keys'), ('All files', '*.*')])
         if f: self.keys = str(Path(f)); self._refresh()
 
     def _pick_out(self):
+        if self._busy(): return
         f = filedialog.asksaveasfilename(title='Save the IPA as', defaultextension='.ipa', filetypes=[('IPA', '*.ipa')], initialdir=self._initial())
         if f: self.out = str(Path(f)); self._refresh()
 
-    def _reset_out(self): self.out = ''; self._refresh()
+    def _reset_out(self):
+        if self._busy(): return
+        self.out = ''; self._refresh()
 
     def _set_split(self, v):
-        if self.proc: return
+        if self._busy(): return
         self.split = v; self.s['split'] = v; save_settings(self.s); self._refresh()
 
     def _set_iml(self, v):
-        if self.proc: return
+        if self._busy(): return
         self.iml = v; self.s['iml'] = v; save_settings(self.s); self._refresh()
 
     def _toggle_details(self):
@@ -440,22 +559,76 @@ class App(tk.Tk):
     # ---- toolchain ----
     def _doctor(self):
         try:
-            import doctor
-            self.q.put(('doctor', [r for r in doctor.checks() if r['required'] and not r['ok']]))
+            if FROZEN:
+                # The checks must describe the Python that will run the pipeline, not the modules bundled
+                # in this exe (there are none of them): run the repository's doctor under that Python
+                py = pipeline_python()
+                if not REPO: raise OSError('repository not found beside the exe (set NXW_REPO)')
+                if not py: raise OSError('no Python 3.12+ found on PATH (set NXW_PYTHON)')
+                r = subprocess.run(py + [str(WIN / 'doctor.py'), '--json'], capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                   timeout=180, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                self.q.put(('doctor', [c for c in json.loads(r.stdout) if c['required'] and not c['ok']]))
+            else:
+                import doctor
+                self.q.put(('doctor', [r for r in doctor.checks() if r['required'] and not r['ok']]))
         except Exception as e: self.q.put(('doctor', [{'name': f'doctor.py: {e}', 'how': ''}]))
 
     # ---- build ----
     def _start(self):
-        if self.proc or not (self.files and self.keys): return
+        if self._busy() or not (self.files and self.keys): return
         if not Path(self.keys).is_file(): messagebox.showwarning('prod.keys', 'The prod.keys file is gone. Choose it again.'); return
-        try: folder, copied = stage_folder(self.files)
-        except OSError as e: messagebox.showerror('Game files', str(e)); return
-        cmd = [console_python(), '-u', str(WIN / 'build_ipa_windows.py'), str(folder), '-k', self.keys, '--progress', 'json']
+        if FROZEN and not REPO:
+            messagebox.showerror('Repository not found', 'This exe drives a repository checkout and none was found beside or above it.\n'
+                                 'Put the nxnative-builder folder in the repository root (or keep it at win\\dist\\nxnative-builder), or set NXW_REPO to the repository folder.')
+            return
+        if not pipeline_python():
+            messagebox.showerror('Python not found', 'No Python was found on PATH. Install Python 3.12 or later from python.org (tick "Add python.exe to PATH"), or set NXW_PYTHON to its python.exe.')
+            return
+        # Staging can copy a whole game across drives: off the UI thread, with progress on the button and
+        # Cancel live throughout. The build itself starts from _staged, on the UI thread, as before
+        self.staging = True; self.stage_cancel.clear(); self.cancelled = False
+        self.result.pack_forget(); self._clear_log()
+        self._write('Preparing game files\u2026\n', 'dim')
+        self.btn.set('running', 'Preparing game files\u2026', 0.0); self.status.configure(text='', fg=MUTED)
+        self.cancel.pack(side='right', padx=(14, 0))
+        threading.Thread(target=self._stage_worker, args=(list(self.files),), daemon=True).start()
+
+    def _stage_worker(self, files):
+        last = [None]
+        def progress(done, total, name):
+            frac = done / total if total else 1.0
+            if last[0] is not None and done < total and name == last[0][1] and frac - last[0][0] < 0.005: return   # at most ~200 button updates per staging
+            last[0] = (frac, name); self.q.put(('stage_progress', (done, total, name)))
+        try: folder, copied = stage_folder(files, progress=progress, cancel=self.stage_cancel)
+        except StageCancelled: self.q.put(('stage_error', None))   # None: cancelled, not an error to report
+        except (OSError, ValueError) as e: self.q.put(('stage_error', str(e)))
+        else: self.q.put(('staged', (folder, copied)))
+
+    def _stage_progress(self, v):
+        if not self.staging: return
+        done, total, name = v
+        self.btn.set('running', 'Preparing game files\u2026', done / total if total else 1.0)
+        self.status.configure(text=f'{human(done)} of {human(total)}' + (f'   \u00b7   {name}' if name else ''), fg=MUTED)
+
+    def _staged(self, v):
+        self.staging = False; self.cancel.pack_forget()
+        folder, copied = v
+        self._launch(folder, copied)
+
+    def _stage_error(self, msg):
+        self.staging = False; self.cancel.pack_forget()
+        if msg is None:
+            self._write('Cancelled.\n', 'red'); self.status.configure(text='Cancelled.', fg=BAD)
+        else:
+            messagebox.showerror('Game files', msg); self.status.configure(text='', fg=MUTED)
+        self._refresh()
+
+    def _launch(self, folder, copied):
+        cmd = pipeline_python() + ['-u', str(WIN / 'build_ipa_windows.py'), str(folder), '-k', self.keys, '--progress', 'json']
         if self.out: cmd += ['-o', self.out]
         if self.split: cmd += ['--split-data']
         cmd += ['--entitlements' if self.iml else '--no-entitlements']
         self.s.update(files=self.files, keys=self.keys); save_settings(self.s)
-        self._clear_log()
         self._write(f'Game folder  {folder}' + ('  (hard links to your files)' if folder != Path(self.files[0]).parent else '') + '\n', 'dim')
         if copied: self._write(f'Copied (another drive, no hard link possible): {", ".join(copied)}\n', 'dim')
         self.out_ipa, self.started, self.warn = None, time.time(), []
@@ -465,9 +638,9 @@ class App(tk.Tk):
         try:
             self.proc = subprocess.Popen(cmd, cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
                                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), text=True, encoding='utf-8', errors='replace', bufsize=1)
-        except OSError as e: messagebox.showerror('Cannot start the build', str(e)); self.proc = None; return
+        except OSError as e: messagebox.showerror('Cannot start the build', str(e)); self.proc = None; self._refresh(); return
         self.result.pack_forget()
-        self.btn.set('running', 'Starting…', 0.0); self.status.configure(text='', fg=MUTED)
+        self.btn.set('running', 'Starting\u2026', 0.0); self.status.configure(text='', fg=MUTED)
         self.cancel.pack(side='right', padx=(14, 0))
         threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
 
@@ -480,6 +653,8 @@ class App(tk.Tk):
         self.q.put(('exit', p.wait()))
 
     def _cancel(self):
+        if self.staging:
+            self.stage_cancel.set(); self.status.configure(text='Cancelling\u2026', fg=BAD); return
         if self.proc and self.proc.poll() is None:
             # Popen, not run: taskkill on a build tree can take seconds and must not freeze the window
             subprocess.Popen(['taskkill', '/PID', str(self.proc.pid), '/T', '/F'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -500,6 +675,9 @@ class App(tk.Tk):
                 if kind == 'ev': self._event(v)
                 elif kind == 'exit': self._done(v)
                 elif kind == 'doctor': self._doctor_done(v)
+                elif kind == 'staged': self._staged(v)
+                elif kind == 'stage_error': self._stage_error(v)
+                elif kind == 'stage_progress': self._stage_progress(v)
         except queue.Empty: pass
         if lines: self._write_many(lines)
         self.after(80, self._pump)
@@ -583,6 +761,9 @@ class App(tk.Tk):
         self.log.configure(state='normal'); self.log.delete('1.0', 'end'); self.log.configure(state='disabled')
 
     def _close(self):
+        if self.staging:
+            if not messagebox.askyesno('Preparing game files', 'Stop preparing the game files and close?'): return
+            self.stage_cancel.set()   # the copy stops at the next chunk and removes its .partial; the thread is a daemon
         if self.proc and self.proc.poll() is None:
             if not messagebox.askyesno('Build running', 'Stop the build and close?'): return
             self._cancel()
@@ -591,6 +772,15 @@ class App(tk.Tk):
 
 
 if __name__ == '__main__':
+    if '--version' in sys.argv[1:] or '-V' in sys.argv[1:] or '--help' in sys.argv[1:] or '-h' in sys.argv[1:]:
+        # The build script's smoke check: print and exit 0, no window. A windowed exe may have no
+        # usable stdout, so a failed print is not a failed check -- the exit code is the check
+        try: print(f'nxnative-builder {GUI_VERSION}' if '--help' not in sys.argv[1:] and '-h' not in sys.argv[1:] else
+                   'NXNative for Windows: pick the game files and prod.keys in the window, then Build IPA.\n'
+                   'The exe drives a repository checkout found beside/above it (or in NXW_REPO) and runs the pipeline\n'
+                   'under the PC\'s Python 3.12+ (NXW_PYTHON names it). See win/README.md, "Windows executable".')
+        except Exception: pass
+        sys.exit(0)
     try:
         import ctypes; ctypes.windll.shcore.SetProcessDpiAwareness(1)   # sharp text on scaled displays
     except Exception: pass

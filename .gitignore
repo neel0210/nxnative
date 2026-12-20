@@ -26,6 +26,7 @@ dm/games/*/cb_extent.tsv
 win/toolchain.json
 win/sdk/out/
 win/build/
+win/dist/
 __pycache__/
 win/sdk/extract.log
 win/gui_settings.json

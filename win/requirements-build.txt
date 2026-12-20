@@ -1,0 +1,18 @@
+# Pinned dependencies for building nxnative-builder.exe (win/build_exe.ps1 installs these into win/build/venv).
+# Python 3.12-3.14: several pins have no cp315 wheels yet, so build_exe.ps1 refuses 3.15+ with that message.
+#
+# PyInstaller is the only package the exe is built with. The rest are the pipeline's runtime modules
+# (win/doctor.py's list, plus unicorn for win/arm64_emu.py): they are pinned and import-checked in the
+# build venv so the known-good set is recorded in one place, but they are NOT bundled into the exe
+# (see nxnative-builder.spec) -- the pipeline runs under the PC's own Python, which needs its own copies
+# (python -m pip install lz4 "capstone>=5,<6" fonttools pillow zbic unicorn "backports.zstd; python_version < '3.14'").
+# Not pinned here: nsz (only NSZ/XCZ inputs need it, doctor.py does not require it) and PyInstaller's
+# own transitive dependencies (pyinstaller-hooks-contrib, altgraph, pefile, pywin32-ctypes on Windows).
+PyInstaller==6.22.3
+capstone==5.0.9
+lz4==4.4.5
+fonttools==4.68.0
+pillow==12.1.0
+unicorn==2.1.4
+zbic==1.0.1.post1
+backports.zstd==1.9.0; python_version < "3.14"

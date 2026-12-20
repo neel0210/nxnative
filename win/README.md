@@ -74,6 +74,23 @@ python win/build_ipa_windows.py D:\Games\MarioWonder -k D:\keys\prod.keys
 
 The options are the upstream script's (`-h`). Only `--platform ios` exists here. The IPA is unsigned, as upstream: sign it with your sideloading tool (Sideloadly on Windows, AltStore, …), with the Increased Memory Limit capability where the tool offers it.
 
+### Windows executable
+
+`win/build_exe.bat` (or `powershell -ExecutionPolicy Bypass -File win\build_exe.ps1`, `-Clean` for a full rebuild, `-Python <python.exe>` to pick the interpreter) builds the GUI as an executable:
+
+```
+win\dist\nxnative-builder\nxnative-builder.exe
+win\dist\nxnative-builder\_internal\...   (the bundled Python and libraries; keep the folder together)
+```
+
+The script needs Python 3.12-3.14 with tkinter (the python.org build; 3.15+ is refused until the pinned dependencies ship cp315 wheels), installs the pinned set from `win/requirements-build.txt` into `win/build/venv`, import-checks it, runs PyInstaller with `win/nxnative-builder.spec`, and smoke-checks the result (`nxnative-builder.exe --version` and `--help` must exit 0 without opening a window). Any step failing stops the build with a non-zero exit.
+
+Choices in the spec, and why:
+
+- **Onedir, not onefile.** Onefile unpacks the whole bundle into `%TEMP%` on every start: slow, and a self-extracting unsigned exe writing executables to a temp folder is exactly what antivirus heuristics flag. Onedir starts in place; the cost is shipping a folder.
+- **No console window, `optimize=2`, no UPX, no strip.** UPX-packed executables draw the same AV heuristics and a UPX-corrupted DLL crashes on the user's PC, not at build time. Strip is a Unix operation that does not safely apply to Windows PE files. The exe carries a VERSIONINFO resource (Properties, Details) with the version from `gui.pyw`; it has PyInstaller's default icon, as the repository has no `.ico` (dropping in `win/nxnative.ico` is picked up by the spec automatically).
+- **The repository is not bundled, and Python is still required.** The exe is the window only: the pipeline spawns `sys.executable <script>.py` and `-c` throughout, so it cannot run inside a frozen exe, and it needs the repository's sources plus a writable `win/build`. The exe finds a checkout at or above its own folder (so it works as built at `win/dist/nxnative-builder`, copied into the repository root, or anywhere with `NXW_REPO` set to the repository folder) and runs `win/build_ipa_windows.py` under the PC's own Python 3.12+ (`NXW_PYTHON` names it; otherwise `python`/`python3` on PATH, skipping the Microsoft Store stub, then `py -3`). That Python needs the pipeline's modules (`lz4`, `capstone` 5.x, `fonttools`, `pillow`, `zbic`, `unicorn`, `backports.zstd` before 3.14) and the rest of the prerequisites above; the window's tool check runs `win/doctor.py` under that Python, so it reports on the interpreter that will actually build. Settings (`gui_settings.json`) live in the checkout's `win/` folder, as with the `.bat` launcher.
+
 ### Notes on the tools
 
 - **Metal Developer Tools for Windows 5.x and 6.x** ship one toolchain in `bin/` for every target, and the `-target` triple picks the OS. 4.x had separate `ios/` and `macos/` folders. `win/toolchain.py` finds either layout.
