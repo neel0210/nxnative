@@ -214,6 +214,29 @@ pub fn which_cmd(name: &str) -> Option<PathBuf> {
     None
 }
 
+fn probe_python_version(cmd: &[String]) -> Option<(u32, u32)> {
+    let mut c = Command::new(&cmd[0]);
+    for a in &cmd[1..] {
+        c.arg(a);
+    }
+    c.arg("-c")
+        .arg("import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
+    let out = c.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    let line = s.lines().last()?.trim();
+    let mut it = line.split('.');
+    let maj = it.next()?.parse::<u32>().ok()?;
+    let min = it.next()?.parse::<u32>().ok()?;
+    Some((maj, min))
+}
+
 pub fn find_python(override_path: Option<&str>) -> Option<Vec<String>> {
     if let Some(ov) = override_path {
         let trimmed = ov.trim();
@@ -226,18 +249,33 @@ pub fn find_python(override_path: Option<&str>) -> Option<Vec<String>> {
             return Some(vec![env_py]);
         }
     }
-    for name in ["python", "python3"] {
+    let mut candidates: Vec<Vec<String>> = Vec::new();
+    if let Some(py) = which_cmd("py") {
+        let p = py.to_string_lossy().to_string();
+        for ver in ["-3.14", "-3.13", "-3.12", "-3"] {
+            candidates.push(vec![p.clone(), ver.to_string()]);
+        }
+    }
+    for name in ["python3", "python"] {
         if let Some(p) = which_cmd(name) {
             let low = p.to_string_lossy().to_lowercase();
             if !low.contains("windowsapps") {
-                return Some(vec![p.to_string_lossy().to_string()]);
+                candidates.push(vec![p.to_string_lossy().to_string()]);
             }
         }
     }
-    if let Some(py) = which_cmd("py") {
-        return Some(vec![py.to_string_lossy().to_string(), "-3".to_string()]);
+    let mut best_any: Option<((u32, u32), Vec<String>)> = None;
+    for cand in candidates {
+        if let Some(ver) = probe_python_version(&cand) {
+            if ver >= (3, 12) {
+                return Some(cand);
+            }
+            if best_any.as_ref().map(|(v, _)| ver > *v).unwrap_or(true) {
+                best_any = Some((ver, cand));
+            }
+        }
     }
-    None
+    best_any.map(|(_, c)| c)
 }
 
 pub fn is_game_file(p: &Path) -> bool {
