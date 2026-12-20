@@ -461,8 +461,8 @@ static void on_key(NSEvent *e, int down) {
     }
     if (!key_state_event(&g_key_state, &g_keys, c, down, (e.modifierFlags & NSEventModifierFlagShift) != 0)) return;
     if (g_kbd_sep && g_kbd_slot < 0 && (!kbd_hid_should_join(down, g_key_state.held) || (g_kbd_slot = kbd_slot_join(&g_kbd_owner, "keyboard")) < 0)) return;
+    push();   // publish first: cursor work must not delay the input it reacts to
     if (down) cursor_hide_for_input();
-    push();
 }
 
 // Physical controllers (GameController) go to dm_pad_set_player, mapped as the iPhone's (DmGamepad.m read_pad, same layout); player 1's is ORed with the keyboard, a stick takes
@@ -478,8 +478,8 @@ static pad_map g_padmap;   // DM_PAD_MAP (input_map.h): what each button sends, 
 static void pad_set(int p, uint64_t m, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     m = pad_map_apply(&g_padmap, m);
     const int32_t dead = DM_STICK_MAX * 15 / 100;
+    dm_pad_set_player(p, m, lx, ly, rx, ry);   // publish first: cursor work must not delay the input it reacts to
     if (m || abs(lx) > dead || abs(ly) > dead || abs(rx) > dead || abs(ry) > dead) cursor_hide_for_input();
-    dm_pad_set_player(p, m, lx, ly, rx, ry);
 }
 static void hq_poll(void);
 static void shot_take(void);   // clean async screenshot of the next frame (Capture button, Window → Take Screenshot)
@@ -2734,12 +2734,25 @@ static NSTextField *prog_label(NSRect r, CGFloat size, NSFontWeight w, NSColor *
     t.font = [NSFont monospacedDigitSystemFontOfSize:size weight:w]; return t;
 }
 void (*front_progress_hook)(const char *title, long done, long total);
+static pthread_mutex_t g_prog_lock = PTHREAD_MUTEX_INITIALIZER;
+static NSString *g_prog_latest_title; static long g_prog_latest_done, g_prog_latest_total; static int g_prog_pending;
 void front_progress(const char *title, long done, long total) {
     if (!g_layer) return;
-    NSString *tt = title ? @(title) : nil;
-    void (*hook)(const char *, long, long) = front_progress_hook;
-    if (hook) { dispatch_async(dispatch_get_main_queue(), ^{ hook(tt.UTF8String, done, total); }); return; }   // the host app draws it (front.h)
+    // Coalesce: preparation can report per pipeline (tens of thousands); only the latest
+    // values matter, so keep one pending main-queue block instead of queueing every update
+    // behind input and window work. The final/hide update is the latest, so it is kept.
+    pthread_mutex_lock(&g_prog_lock);
+    g_prog_latest_title = title ? @(title) : nil; g_prog_latest_done = done; g_prog_latest_total = total;
+    int queue = !g_prog_pending; g_prog_pending = 1;
+    pthread_mutex_unlock(&g_prog_lock);
+    if (!queue) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        pthread_mutex_lock(&g_prog_lock);
+        NSString *tt = g_prog_latest_title; long done = g_prog_latest_done, total = g_prog_latest_total;
+        g_prog_pending = 0;
+        pthread_mutex_unlock(&g_prog_lock);
+        void (*hook)(const char *, long, long) = front_progress_hook;
+        if (hook) { hook(tt.UTF8String, done, total); return; }   // the host app draws it (front.h)
         if (!tt) { [g_prog removeFromSuperview]; g_prog = nil; return; }
         if (!g_prog) {
             NSView *cv = g_win.contentView;
@@ -2755,8 +2768,9 @@ void front_progress(const char *title, long done, long total) {
             [cv addSubview:g_prog];
         }
         g_prog_title.stringValue = tt; g_prog_bar.maxValue = total > 0 ? (double)total : 1; g_prog_bar.doubleValue = (double)done;
-        g_prog_count.stringValue = [NSString stringWithFormat:@"%@ of %@", [NSNumberFormatter localizedStringFromNumber:@(done) numberStyle:NSNumberFormatterDecimalStyle],
-                                    [NSNumberFormatter localizedStringFromNumber:@(total) numberStyle:NSNumberFormatterDecimalStyle]];
+        static NSNumberFormatter *fmt;
+        if (!fmt) { fmt = [NSNumberFormatter new]; fmt.numberStyle = NSNumberFormatterDecimalStyle; }
+        g_prog_count.stringValue = [NSString stringWithFormat:@"%@ of %@", [fmt stringFromNumber:@(done)], [fmt stringFromNumber:@(total)]];
     });
 }
 

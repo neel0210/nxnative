@@ -2010,6 +2010,7 @@ static uint32_t vib_valid(uint32_t h, int *motor) {
 static uint32_t vib_targets(uint32_t h, int *motor) {
     return vib_valid(h, motor) & dm_haptics_available();
 }
+static int rumble_log(void) { static _Atomic int v = -1; int r = atomic_load(&v); if (r < 0) { r = getenv("DM_RUMBLE_LOG") != NULL; atomic_store(&v, r); } return r; }   // cached: getenv takes the libc environment lock (dm.h)
 static void vib_send(const uint32_t *handles, const dm_vibration *values, int n) {
     if (!handles || !values || n <= 0) return;
     dm_vibration_update updates[DM_PLAYERS * 2];
@@ -2027,7 +2028,7 @@ static void vib_send(const uint32_t *handles, const dm_vibration *values, int n)
     for (int k = 0; k < DM_PLAYERS * 2; k++) if (used >> k & 1) updates[count++] = updates[k];
     dm_haptics_send(updates, count);
     pthread_mutex_unlock(&g_style_lock);
-    if (getenv("DM_RUMBLE_LOG")) {   // Count input values before deduplicating motors, including partially routed batches.
+    if (rumble_log()) {   // Count input values before deduplicating motors, including partially routed batches.
         static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
         static uint64_t sends, dropped, t0; static float peak; struct timespec ts;
         pthread_mutex_lock(&log_lock);   // SDK sends can arrive from several game threads.
@@ -2040,7 +2041,7 @@ static void vib_send(const uint32_t *handles, const dm_vibration *values, int n)
 }
 HLE_FORCE("_ZN2nn3hid20IsVibrationPermittedEv", "vibration permission: the app's rumble setting with an output sink installed", unsigned, h_hid_VibPermit, void) {
     unsigned on = dm_haptics_enabled() != 0;
-    if (getenv("DM_RUMBLE_LOG")) { static _Atomic int was = -1; if (atomic_exchange(&was, (int)on) != (int)on) LOG("rumble: IsVibrationPermitted -> %u", on); }
+    if (rumble_log()) { static _Atomic int was = -1; if (atomic_exchange(&was, (int)on) != (int)on) LOG("rumble: IsVibrationPermitted -> %u", on); }
     return on;
 }
 // The SDK computes handles from the requested npad ID and style. Trails into Reverie caches them for all eight FullKey slots at boot, before most have a controller.
@@ -2052,7 +2053,7 @@ HLE_FORCE("_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiR
     const uint32_t supported = STYLE_FULLKEY | STYLE_HANDHELD | STYLE_JOYDUAL | STYLE_JOYLEFT | STYLE_JOYRIGHT |
                                STYLE_JOYDUAL2 | STYLE_JOYLEFT2 | STYLE_JOYRIGHT2;
     if (!h || !id || n <= 0 || !id_bit(*id) || !(st & supported)) {
-        if (getenv("DM_RUMBLE_LOG") && id) LOG("rumble: game asked for vibration handles of npad %u style %#x: none", *id, style);
+        if (rumble_log() && id) LOG("rumble: game asked for vibration handles of npad %u style %#x: none", *id, style);
         return 0;
     }
     uint32_t type = st & (STYLE_JOYDUAL | STYLE_JOYDUAL2) ? 5u : st & (STYLE_JOYLEFT | STYLE_JOYLEFT2) ? 6u :
@@ -2061,7 +2062,7 @@ HLE_FORCE("_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiR
     if (type == 7) base |= 1u << 16;
     int count = type >= 6 || n == 1 ? 1 : 2;
     for (int i = 0; i < count; i++) h[i] = base | (uint32_t)i << 16;
-    if (getenv("DM_RUMBLE_LOG")) LOG("rumble: game asked for vibration handles of npad %u style %#x: %d, first %#x", *id, style, count, h[0]);
+    if (rumble_log()) LOG("rumble: game asked for vibration handles of npad %u style %#x: %d, first %#x", *id, style, count, h[0]);
     return count;
 }
 HLE_FORCE("_ZN2nn3hid25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE", "vibration: initialize one channel", void, h_hid_InitVib, const uint32_t *h) {
@@ -2306,13 +2307,13 @@ HLE_FORCE("_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_2
     int m;
     bool valid = h && vib_handle_channel(*h, &m);
     info[0] = valid ? 1 : 0; info[1] = valid ? 1 + m : 0;
-    if (getenv("DM_RUMBLE_LOG")) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 8) LOG("rumble: GetVibrationDeviceInfo %#x -> type %u, position %u", h ? *h : 0, info[0], info[1]); }
+    if (rumble_log()) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 8) LOG("rumble: GetVibrationDeviceInfo %#x -> type %u, position %u", h ? *h : 0, info[0], info[1]); }
 }
 // The SDK's own call reaches the hid service (a null read in hid::detail::IsVibrationDeviceMounted; Super Mario Odyssey asks for each handle of a controller).
 // Mounting follows the npad's reported controller independently of the rumble setting or a routed haptics output.
 HLE_FORCE("_ZN2nn3hid24IsVibrationDeviceMountedERKNS0_21VibrationDeviceHandleE", "vibration: device mounted when the handle names a valid npad channel", unsigned, h_hid_VibMounted, const uint32_t *h) {
     int m = 0, on = h && vib_valid(*h, &m) != 0;
-    if (getenv("DM_RUMBLE_LOG")) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 8) LOG("rumble: IsVibrationDeviceMounted %#x -> %d", h ? *h : 0, on); }
+    if (rumble_log()) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 8) LOG("rumble: IsVibrationDeviceMounted %#x -> %d", h ? *h : 0, on); }
     return on;
 }
 // A forced vibration session lets the application vibrate while the system's vibration setting is off (hid's Begin/EndPermitVibrationSession). The host has no such system setting: its own

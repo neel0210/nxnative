@@ -56,9 +56,63 @@ Fixes applied after the picks, on this branch:
 - `pack_ipa.py --exec` entries get mode 755 on every host, not only
   when packing on Windows.
 
+## Deep audit + fix pass (2026-12-20, after `62ef9231`)
+
+Two independent audits (builder, runtime host) at `62ef9231`. Builder
+verdict: the pipeline almost certainly could not complete a build at
+all — upstream had moved contracts the Windows layer had not followed.
+Fixes landed in local commits:
+
+- `1d234886` builder responsiveness/stale-reuse: split-data and mods
+  overlay signatures cover every file (same-size edits no longer reuse
+  stale data); compile progress counts finished files; header mtimes
+  cached, missing header forces rebuild; GUI log pump bounded/batched,
+  button repaints skipped, cancel non-blocking; SDK canary scan closes
+  files. Measured: dep check 0.035s → 0.014s (200 objects x 50 headers).
+- `001435dd` gfx: BC-soft ASTC packing word-level (was bit-at-a-time),
+  symmetric covariance, BC7 tables hoisted; texture discard madvises
+  after releasing its lock and coalesces duplicate ranges. Measured
+  single-thread 2048x2048 decode-to-ASTC, output hashes identical:
+  BC7 159→88ms, BC3 119→71ms, BC1 67→37ms, BC2 118→70ms, BC5 17→6ms.
+- `a50917a9` unblock vs upstream contracts: `win/proc_group_win.py`
+  Windows process-group stand-in; driver names POSIX signals, keeps
+  fork pools in-process (`DMSH_PROCS=0`, `DM_REWRITE_J=1` — slower,
+  stated), forwards `rewrite(romfs/dlc_roms)`, builds `nx_extract`
+  with dotnet cached by source sha, refuses Mac-host captures clearly;
+  `build_app` honours/refuses `build_ipa.sh` env keys (multi-program,
+  overlay, variant refuse; `DM_COPY_ROMFS=NO`, `GFXAPI=none`,
+  `DM_SHADER_FILES` honoured; html/jit/romfs_programs packed; map
+  order matches build_ipa.sh); shim replace-drop only on identical
+  bytes; mods exefs-only + other-title trees skipped + IPS bounds;
+  toolchain lookups cached; contract tests pin patch signatures.
+- `7a6e8d84` tool-lock: Windows Metal (32023.850) is below upstream's
+  minimum (32023.920), so the driver defaults allow-other-metal with
+  own_compilers' untested-compiler note, and the shim forgives only
+  the spirv-cross lock line (native Windows binary vs Mac fingerprint;
+  translator/Metal lines still check). Doctor: Python 3.12+, zbic,
+  Capstone 5.x, parallel version probes. Shader workers capped by RAM.
+  Compile object key covers clang version + SDK identity.
+- Runtime host: `front_progress` coalesced to one pending main-queue
+  block with cached formatter (was one block + formatter per update);
+  pad/keyboard input published before AppKit cursor work; rumble log
+  env flag cached (getenv takes the libc environment lock).
+
+Still open from the audits (ranked): NTFS pack reuse (APFS-only today,
+every rebuild rewrites the IPA at RomFS scale) and `.idx` skip;
+GUI staging copy on the UI thread + same-size staged-file identity;
+link/sign redo and `macho_sign` whole-file hashing; emulator serial
+scans in mods/oodle/glslc paths; runtime structural items needing
+device A/B before touching — waiter indexing under the global sync
+lock, FS path-lock scope + overlay negative cache, save-commit lock
+scope, BC-soft partial re-upload, PSO prebuild budget on 6 GB devices,
+all-interactive QoS vs sustained thermals. Present pacing itself lives
+in `dm/gfx/nvn/nvn_mtl.m` and was not audited beyond upload call sites.
+
 ## Verification done (Linux VM, 2026-12-20)
 
-- `win/tests/test_win.py`: 9 ran, OK (3 skipped — Windows-only paths).
+- `win/tests/test_win.py`: 14 ran, OK (3 skipped — Windows-only paths),
+  including new contract tests; run twice, also with
+  `-W error::ResourceWarning`.
 - `dm/tools/tests/test_romfs_read.py`: 19 ran, 2 skipped, 1 error
   (environment: Python 3.12 has no `compression.zstd`; needs 3.14+ or
   `backports.zstd`). No failures.
