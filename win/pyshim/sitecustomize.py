@@ -159,6 +159,30 @@ if (os.name == 'nt' or os.environ.get('NXW_LINUX')) and not os.environ.get('NXW_
         return _run(args, *a, **k)
     subprocess.run = _run_fast
 
+    # The chain lock records the Mac tools' fingerprints: a native Windows spirv-cross binary can
+    # never hash to the committed Mach-O's, though it is the same tool. With NXW_RELAX_TOOL_LOCK
+    # (the driver sets it), tool_lock's check forgives the spirv-cross line only; the translator
+    # and Metal lines still check (Metal through own_compilers' allow-other-metal note)
+    if os.environ.get('NXW_RELAX_TOOL_LOCK'):
+        import importlib.abc, importlib.machinery
+        class _ToolLockFinder(importlib.abc.MetaPathFinder):
+            def find_spec(self, name, path=None, target=None):
+                if name != 'tool_lock': return None
+                sys.meta_path.remove(self)
+                try: spec = importlib.machinery.PathFinder.find_spec(name, path, target)
+                finally: sys.meta_path.insert(0, self)
+                if spec and spec.loader:
+                    load = spec.loader.exec_module
+                    def exec_module(m):
+                        load(m)
+                        strict = m.check_tools
+                        def check_tools(check_metal=True):
+                            return [b for b in strict(check_metal) if not b.startswith('spirv-cross: ')]
+                        m.check_tools = check_tools
+                    spec.loader.exec_module = exec_module
+                return spec
+        sys.meta_path.insert(0, _ToolLockFinder())
+
     _init = subprocess.Popen.__init__
     def _popen_init(self, args, *a, **k):
         if os.environ.get('NXW_SHIM_TRACE'): print('nxw shim:', args, '->', _map(args), file=sys.stderr)

@@ -89,6 +89,10 @@ def frameworks(sdk, files):
 # ---- compile + link ----
 def compile_all(clang, sdk, files, incs, obj_dir, extra_defs):
     target = f'arm64-apple-ios{tc.setting("ios_deployment", tc.IOS_DEPLOYMENT)}'
+    # The object key covers the compiler and SDK identity, not only flags: a clang upgrade or an
+    # SDK swapped in place at the same path must not link stale objects
+    r = subprocess.run([str(clang), '--version'], capture_output=True, text=True)
+    stamp = (r.stdout.splitlines() or [''])[0] + '\0' + '\0'.join(tc.sdk_settings(sdk))
     common = ['-target', target, '-isysroot', str(sdk), '-Os', '-mcpu=apple-a18', '-w', '-fno-common', '-DNS_BLOCK_ASSERTIONS=1', *extra_defs] + [f'-I{i}' for i in incs]
     obj_dir.mkdir(parents=True, exist_ok=True)
     jobs, objs = [], []
@@ -99,7 +103,7 @@ def compile_all(clang, sdk, files, incs, obj_dir, extra_defs):
         elif f.suffix == '.m': flags = common + ['-std=gnu11', '-fobjc-arc']
         elif f.suffix == '.S': flags = common
         else: continue
-        key = hashlib.sha256((str(f) + '\0' + '\0'.join(flags)).encode()).hexdigest()[:12]
+        key = hashlib.sha256((str(f) + '\0' + '\0'.join(flags) + '\0' + stamp).encode()).hexdigest()[:12]
         o = obj_dir / f'{f.stem}-{key}.o'
         objs.append(o)
         if o.exists() and o.stat().st_mtime >= f.stat().st_mtime and not dep_newer(o): continue

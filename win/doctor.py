@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Checks the Windows toolchain the nxnative Windows port needs and says how to get what is missing. Exit code 0 = everything a build needs is there.
 # Usage: win/doctor.py [--json]
-import importlib, importlib.util, json, os, subprocess, sys
+import concurrent.futures as cf, importlib, importlib.util, json, os, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import toolchain as tc
@@ -19,21 +19,31 @@ def checks():
 
     if tc.WINDOWS: add('Windows', True, sys.platform)
     else: add('Linux with Wine (runs the Windows Metal compiler)', tc.wine(), tc.wine() or 'wine not found', 'install wine (apt install wine64), or set "wine" in win/toolchain.json')
-    add('Python 3.10+', sys.version_info >= (3, 10), sys.version.split()[0], 'https://www.python.org/downloads/')
-    for m, pip in (('lz4.block', 'lz4'), ('capstone', 'capstone'), ('fontTools', 'fonttools'), ('PIL', 'pillow')):
-        try: importlib.import_module(m); ok = True
-        except ImportError: ok = False
-        add(f'python module {m}', ok, '', f'python -m pip install {pip}', required=m != 'PIL')
+    add('Python 3.12+', sys.version_info >= (3, 12), sys.version.split()[0], 'https://www.python.org/downloads/')
+    for m, pip in (('lz4.block', 'lz4'), ('capstone', 'capstone>=5,<6'), ('fontTools', 'fonttools'), ('zbic', 'zbic'), ('PIL', 'pillow')):
+        try:
+            mod = importlib.import_module(m); ok = True
+            detail = getattr(mod, '__version__', '')
+            if m == 'capstone' and mod.cs_version()[0] != 5: ok = False; detail += ' (the rewriter needs Capstone 5.x)'
+        except ImportError: ok, detail = False, ''
+        add(f'python module {m}', ok, detail, f'python -m pip install {pip}', required=m != 'PIL')
     zs = any(_spec_ok(m) for m in ('compression.zstd', 'backports.zstd'))
     add('python zstd (compression.zstd / backports.zstd)', zs, '', 'python -m pip install backports.zstd (Python before 3.14)')
 
-    dn = tc.dotnet()
-    rc, txt = run([dn, '--list-sdks']) if dn else (1, 'dotnet not found')
+    # The version probes (dotnet, clang, both Metal compilers) run at once: serially they were
+    # seconds on Windows and up to the 60 s timeout each under Wine, paid at every build start
+    dn, clang = tc.dotnet(), tc.llvm_tool('clang')
+    metal = {sdkname: tc.metal_tool(sdkname, 'metal') for sdkname in ('iphoneos', 'macosx')}
+    probes = {'dotnet': [dn, '--list-sdks'] if dn else None, 'clang': [clang, '--version'] if clang else None,
+              **{sdkname: (tc.cmd(m) + ['--version'] if m else None) for sdkname, m in metal.items()}}
+    with cf.ThreadPoolExecutor(max_workers=len(probes)) as ex:
+        probed = {k: (ex.submit(run, cmd) if cmd else None) for k, cmd in probes.items()}
+        probed = {k: (f.result() if f else (1, '')) for k, f in probed.items()}
+    rc, txt = probed['dotnet'] if dn else (1, 'dotnet not found')
     add('.NET SDK 10', dn and any(l.startswith('10.') for l in txt.splitlines()), txt.splitlines()[-1] if txt else '', 'https://dotnet.microsoft.com/download/dotnet/10.0 (SDK, x64)')
     add('shader translator DLLs', tc.xlate_dll().exists(), str(tc.xlate_dll()), 'part of the repository (dm/gfx/tools/dmsh_xlate_bin)')
 
-    clang = tc.llvm_tool('clang')
-    rc, txt = run([clang, '--version']) if clang else (1, '')
+    rc, txt = probed['clang']
     add('LLVM clang (20+)', clang and rc == 0, (txt.splitlines() or [''])[0], 'https://github.com/llvm/llvm-project/releases (LLVM-*-win64.exe), or set "llvm" in win/toolchain.json')
     lld = tc.llvm_tool('ld64.lld')
     add('ld64.lld (LLVM Mach-O linker)', lld, str(lld or ''), 'ships with LLVM for Windows (bin/ld64.lld.exe)')
@@ -44,8 +54,8 @@ def checks():
         'python win/sdk/extract_xip.py <Xcode_26.xip> (Xcode from developer.apple.com/download, free Apple ID), or copy iPhoneOS.sdk from a Mac; then set "ios_sdk"')
 
     for sdkname in ('iphoneos', 'macosx'):
-        m = tc.metal_tool(sdkname, 'metal'); ml = tc.metal_tool(sdkname, 'metallib')
-        rc, txt = run(tc.cmd(m) + ['--version']) if m else (1, '')   # through Wine off Windows
+        m = metal[sdkname]; ml = tc.metal_tool(sdkname, 'metallib')
+        rc, txt = probed[sdkname]
         add(f'Metal compiler ({sdkname})', m and ml and rc == 0, (txt.splitlines() or [str(m or 'not found')])[0],
             'Metal Developer Tools for Windows: developer.apple.com/download/all/?q=metal%20developer%20tools%20for%20windows (Apple ID), or set "metal_tools"')
 

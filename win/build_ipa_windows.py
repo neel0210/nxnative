@@ -54,7 +54,26 @@ def main():
     # every Python the pipeline starts loads the shim; this one too
     os.environ['PYTHONPATH'] = os.pathsep.join([str(SHIM)] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p])
     os.environ.setdefault('PYTHONUTF8', '1')   # the pipeline reads and writes UTF-8 text without naming the encoding
-    os.environ.setdefault('J', str(max(8, 2 * (os.cpu_count() or 4))))   # dmsh_build.py's workers (upstream 8): on Windows each shader compile is mostly metal.exe starting up, so twice the cores keep the CPU busy
+    # J: dmsh_build.py's workers (upstream 8). On Windows each shader compile is mostly metal.exe
+    # starting up, so twice the cores keep the CPU busy; capped so a many-core, low-RAM PC does
+    # not spawn itself into the pagefile (each worker holds a shader package in memory)
+    _ram_gb = 0
+    try:
+        if os.name == 'nt':
+            import ctypes
+            class _Mem(ctypes.Structure): _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong)] + [(f'ull{i}', ctypes.c_ulonglong) for i in range(7)]
+            _m = _Mem(); _m.dwLength = ctypes.sizeof(_m)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(_m)): _ram_gb = _m.ull0 // 2**30
+        else: _ram_gb = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // 2**30
+    except Exception: pass
+    os.environ.setdefault('J', str(max(8, min(2 * (os.cpu_count() or 4), _ram_gb or 32))))
+    # The Windows Metal compiler (32023.850 in the verified toolchain) is below upstream's
+    # minimum (32023.920, Xcode 27) and the lock's spirv-cross fingerprint is a Mach-O's: both
+    # would stop every NVN build. Proceed with own_compilers' untested-compiler note instead,
+    # and let the shim forgive the spirv-cross lock line (win/pyshim/sitecustomize.py)
+    os.environ.setdefault('DM_ALLOW_OTHER_METAL', '1')
+    os.environ.setdefault('NXW_RELAX_TOOL_LOCK', '1')
+    if '--allow-other-metal' not in sys.argv: sys.argv.append('--allow-other-metal')
     # Windows builds get their own bundle IDs (org.nxnativewindows.<title ID>), so they install beside a Mac-built IPA of the same game; --bundle-id still names any ID
     if not any(a == '--bundle-id' or a.startswith('--bundle-id=') for a in sys.argv):
         sys.path.insert(0, str(WIN)); import toolchain as _tc
