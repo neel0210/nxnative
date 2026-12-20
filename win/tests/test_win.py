@@ -635,5 +635,42 @@ class Contracts(unittest.TestCase):
             self.assertEqual(list(g.lines()), ['a\n']); self.assertEqual(g.finish(), 0)
 
 
+class GpuPolicy(unittest.TestCase):
+    def test_policy_defaults_and_typos(self):
+        import gpu
+        self.assertEqual(gpu.policy({}), 'auto')
+        self.assertEqual(gpu.policy({'NXW_GPU': 'OFF'}), 'off')
+        self.assertEqual(gpu.policy({'NXW_GPU': 'on'}), 'on')
+        self.assertEqual(gpu.policy({'NXW_GPU': 'onn'}), 'auto')   # a typo never opts in
+
+    def test_child_env_pins_gpu_off_unless_opted_in(self):
+        import gpu
+        for env in ({}, {'NXW_GPU': 'off'}):
+            out = gpu.child_env(env)
+            self.assertEqual(out['CUDA_VISIBLE_DEVICES'], '-1')
+            self.assertEqual(out['__NV_PRIME_RENDER_OFFLOAD'], '0')
+        out = gpu.child_env({'NXW_GPU': 'on', 'CUDA_VISIBLE_DEVICES': '0'})
+        self.assertEqual(out['CUDA_VISIBLE_DEVICES'], '0')   # opt-in: untouched
+        src = {}
+        gpu.child_env(src)
+        self.assertEqual(src, {})   # caller's env is not mutated
+
+    def test_nvidia_profile_gtx1650_and_conservative_unknown(self):
+        import gpu
+        p = gpu.nvidia_profile(['Intel(R) UHD Graphics', 'NVIDIA GeForce GTX 1650'])
+        self.assertEqual((p['vram_gb'], p['compute'], p['nvenc']), (4, '7.5', 6))
+        p = gpu.nvidia_profile(['NVIDIA Quadro P400'])
+        self.assertEqual(p['vram_gb'], 2)   # unlisted card: conservative, never optimistic
+        self.assertIsNone(gpu.nvidia_profile(['Intel(R) UHD Graphics']))
+
+    def test_gpu_jobs_zero_unless_opted_in_and_vram_capped(self):
+        import gpu
+        p1650 = gpu.nvidia_profile(['NVIDIA GeForce GTX 1650'])
+        self.assertEqual(gpu.gpu_jobs(p1650, {}), 0)
+        self.assertEqual(gpu.gpu_jobs(p1650, {'NXW_GPU': 'off'}), 0)
+        self.assertEqual(gpu.gpu_jobs(p1650, {'NXW_GPU': 'on'}), 2)   # 4 GiB: 2 contexts, desktop keeps the rest
+        self.assertEqual(gpu.gpu_jobs(None, {'NXW_GPU': 'on'}), 0)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -184,6 +184,51 @@ Not verified: any actual Windows build, Mac build, iOS build, or device
 run. No mingw cross-compiler on the VM; the builder targets Windows
 Python + LLVM + Metal Tools, which only a Windows PC can exercise.
 
+## GPU usage — only when needed (2026-12-20)
+
+No step in this branch needs a GPU, and none opens one. The audit, step by step:
+
+| Step | Tool | GPU? |
+| --- | --- | --- |
+| Shader translate/compile | `metal`, `metallib`, `metal-tt` (Metal Developer Tools for Windows), spirv-cross, glslangValidator, dmsh translator | No — offline compilers; source in, library out, on the CPU |
+| Pipeline archive | `pso_offline.py` driving `metal-tt` | No — same offline compile |
+| Host compile/link/sign | clang, ld64.lld, macho_sign | No |
+| Extract/decode/pack | nx_extract, Oodle/LZ5 emulation, zip pack | No |
+| GUI | tkinter (GDI) | No device opened; Windows' compositor may place the window on the integrated GPU. Idle polls at 400 ms and redraws nothing |
+| Doctor | version probes + registry adapter names | No — names are read from the registry; no driver library is loaded, no adapter enumerated through a graphics API, so a sleeping discrete GPU is not woken by checking |
+
+There is no CUDA, NVENC or ffmpeg path anywhere in `win/`. The guard that keeps it
+that way is `win/gpu.py`: by default (`NXW_GPU=auto`, or `off`) build subprocesses
+inherit `CUDA_VISIBLE_DEVICES=-1` and PRIME-offload-off, so no present or future tool
+can wake the discrete GPU by accident, and the GUI exe registers Windows'
+power-saving GPU preference for itself. `NXW_GPU=on` is the explicit opt-in for a
+future GPU step; it leaves the environment untouched. A mistyped value falls back to
+`auto`, never to `on`.
+
+### Nvidia profile (GTX 1650 class)
+
+Detection is registry name matching only (`gpu.nvidia_profile()`), never a CUDA
+context or device open, so it is safe at startup and in the doctor. Known profiles
+carry VRAM, compute capability and NVENC generation; an unlisted Nvidia card gets a
+conservative 2 GiB profile. For the GTX 1650 (Turing, 4 GiB, compute 7.5, NVENC
+gen 6):
+
+- Shader compile parallelism stays CPU/RAM-sized (`cores.ram_capped_jobs()`, all
+  cores minus one): the compilers hold system RAM, not VRAM, so the 4 GiB card is
+  not the limit and is left alone entirely.
+- If an opt-in GPU step ever lands, `gpu.gpu_jobs()` caps concurrent GPU contexts
+  at one per 2 GiB of VRAM — 2 on the 1650 — so VRAM cannot be oversubscribed
+  alongside the desktop, and it returns 0 unless `NXW_GPU=on`.
+- NVENC: no video-encode path exists to prefer it in. If one is added, gen 6
+  H.264/HEVC encode is the assumption, behind the same opt-in.
+- Driver-friendliness is mostly absence: no adapter enumeration, no CUDA context,
+  no graphics API in the builder, so there is nothing for the driver to schedule,
+  and the discrete GPU can stay in its low-power state through a whole build.
+
+Confirming on the PC: Task Manager → Performance → GPU (the discrete one) during a
+build should show ~0% and no `nxnative-builder`/python entries under Processes'
+GPU column; `win/doctor.py` prints the policy and detected profile.
+
 ## Known risks / open items
 
 1. **Translator binary:** upstream replaced `dmsh_xlate.dll` with a

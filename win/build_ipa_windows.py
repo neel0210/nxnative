@@ -71,8 +71,9 @@ def main():
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(_m)): _ram_gb = _m.ull0 // 2**30
         else: _ram_gb = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // 2**30
     except Exception: pass
-    sys.path.insert(0, str(WIN)); import cores
+    sys.path.insert(0, str(WIN)); import cores, gpu
     cores.set_build_priority()   # below-normal on Windows (NXW_PRIORITY=normal opts out); child compilers and linkers inherit it
+    gpu.apply_env()   # GPU only when needed (win/gpu.py): no step opens one, so children cannot wake the discrete GPU; NXW_GPU=on opts in
     os.environ.setdefault('J', str(cores.ram_capped_jobs(_ram_gb)))
     # The Windows Metal compiler (32023.850 in the verified toolchain) is below upstream's
     # minimum (32023.920, Xcode 27) and the lock's spirv-cross fingerprint is a Mach-O's: both

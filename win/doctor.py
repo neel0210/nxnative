@@ -4,7 +4,7 @@
 import concurrent.futures as cf, importlib, importlib.util, json, os, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import cores, toolchain as tc
+import cores, gpu, toolchain as tc
 
 
 def run(cmd):
@@ -33,6 +33,7 @@ def checks():
         except ImportError: ok, detail = False, ''
         add(f'python module {m}', ok, detail, f'python -m pip install {pip}', required=m not in ('PIL', 'unicorn'))
     add('build parallelism', True, cores.describe(), required=False)
+    add('GPU policy', True, gpu.describe(), required=False)   # registry names only: checking must not wake a discrete GPU (win/gpu.py)
     zs = any(_spec_ok(m) for m in ('compression.zstd', 'backports.zstd'))
     add('python zstd (compression.zstd / backports.zstd)', zs, '', 'python -m pip install backports.zstd (Python before 3.14)')
 

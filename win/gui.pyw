@@ -680,7 +680,10 @@ class App(tk.Tk):
                 elif kind == 'stage_progress': self._stage_progress(v)
         except queue.Empty: pass
         if lines: self._write_many(lines)
-        self.after(80, self._pump)
+        # Idle is idle: with no build or staging running the queue only carries the
+        # doctor's one reply, so poll slowly instead of waking 12x a second forever.
+        # Nothing redraws either way -- the canvas only changes on real events.
+        self.after(80 if (self.proc or self.staging) else 400, self._pump)
 
     def _stage_text(self, k, name, step=''):
         nice = STAGE_NAMES.get(name, name[:1].upper() + name[1:])
@@ -783,5 +786,8 @@ if __name__ == '__main__':
         sys.exit(0)
     try:
         import ctypes; ctypes.windll.shcore.SetProcessDpiAwareness(1)   # sharp text on scaled displays
+    except Exception: pass
+    try:
+        import gpu; gpu.prefer_power_saving()   # this window never needs the discrete GPU (win/gpu.py); NXW_GPU=on opts out
     except Exception: pass
     App().mainloop()
