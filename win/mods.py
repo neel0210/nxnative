@@ -108,29 +108,46 @@ def cuts_for(patch_files, exe_dir, names, registered=None, log=print):
     return out
 
 
+def _walk_files(root):
+    """[(path, relative path with '/', size, mtime_ns)] under root, by os.scandir"""
+    out, stack = [], [(str(root), '')]
+    while stack:
+        d, rel = stack.pop()
+        with os.scandir(d) as it:
+            for e in it:
+                r = rel + e.name
+                if e.is_dir(follow_symlinks=False): stack.append((e.path, r + '/'))
+                else:
+                    st = e.stat(follow_symlinks=False)
+                    out.append((e.path, r, st.st_size, st.st_mtime_ns))
+    return out
+
+
 def overlay_romfs(romfs, mod_dirs, dest, log=print):
     """romfs with each mod folder's files laid over it (later mods win), as hard links in dest; dest is reused when nothing changed"""
-    import concurrent.futures as cf, shutil
+    import concurrent.futures as cf, hashlib, shutil
     files = {}
-    for dp, _, fns in os.walk(romfs):
-        for f in fns:
-            p = os.path.join(dp, f); files[os.path.relpath(p, romfs).replace(os.sep, '/').lower()] = (p, os.path.relpath(p, romfs).replace(os.sep, '/'))
+    for p, rel, n, mt in _walk_files(romfs):
+        files[rel.lower()] = (p, rel, n, mt)
     replaced = added = 0
     for md in mod_dirs:
-        for dp, _, fns in os.walk(md):
-            for f in fns:
-                p = os.path.join(dp, f); rel = os.path.relpath(p, md).replace(os.sep, '/')
-                if rel.lower() in files: replaced += 1; files[rel.lower()] = (p, files[rel.lower()][1])
-                else: added += 1; files[rel.lower()] = (p, rel)
-    sig = f'{len(files)} {replaced} {added} ' + ' '.join(f'{md}:{max((os.path.getmtime(os.path.join(dp, f)) for dp, _, fns in os.walk(md) for f in fns), default=0)}' for md in mod_dirs)
+        for p, rel, n, mt in _walk_files(md):
+            if rel.lower() in files: replaced += 1; files[rel.lower()] = (p, files[rel.lower()][1], n, mt)
+            else: added += 1; files[rel.lower()] = (p, rel, n, mt)
+    # Every file's path, size and mtime: editing a mod file that is not the newest, or a game
+    # update at the same file count, must not reuse the previous overlay
+    digest = hashlib.sha256()
+    for p, rel, n, mt in sorted(files.values(), key=lambda x: x[1].lower()):
+        digest.update(f'{rel}\t{n}\t{mt}\n'.encode())
+    sig = f'{len(files)} {replaced} {added} {digest.hexdigest()}'
     dest = Path(dest); stamp = dest.with_name(dest.name + '.stamp')   # beside the folder, so it is no game file
     if stamp.is_file() and stamp.read_text(encoding='utf-8') == sig:
         log(f'mods: reusing the RomFS with {replaced} file(s) replaced and {added} added ({dest})'); return dest
     tmp = dest.with_name(dest.name + '.partial')
     if tmp.exists(): shutil.rmtree(tmp)
-    for d in sorted({os.path.dirname(r) for _, r in files.values()}): (tmp / d).mkdir(parents=True, exist_ok=True)
+    for d in sorted({os.path.dirname(r) for _, r, _, _ in files.values()}): (tmp / d).mkdir(parents=True, exist_ok=True)
     def one(item):
-        src, rel = item
+        src, rel = item[0], item[1]
         try: os.link(src, tmp / rel)
         except OSError: shutil.copy2(src, tmp / rel)
     with cf.ThreadPoolExecutor(min(32, (os.cpu_count() or 4) * 2)) as ex: list(ex.map(one, files.values(), chunksize=256))

@@ -113,7 +113,9 @@ def compile_all(clang, sdk, files, incs, obj_dir, extra_defs):
         return f, r
     bad = []
     with cf.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-        for i, (f, r) in enumerate(ex.map(one, jobs), 1):
+        # as_completed, not map: progress counts finished files, so one slow first file does not hide the rest
+        for i, fut in enumerate(cf.as_completed([ex.submit(one, j) for j in jobs]), 1):
+            f, r = fut.result()
             if r.returncode: bad.append((f, r.stderr))
             if i % 50 == 0 or i == len(jobs): t(f'compile: {i}/{len(jobs)}')
     if bad:
@@ -122,15 +124,22 @@ def compile_all(clang, sdk, files, incs, obj_dir, extra_defs):
     return objs
 
 
+_DEP_MTIME = {}
 def dep_newer(o):
-    """True when a header the object was built from (its .d file) is newer than the object"""
+    """True when a header the object was built from (its .d file) is newer than the object.
+    Header mtimes are cached for the run: the same SDK/host headers appear in nearly every .d file,
+    and stat-ing each one per object made an up-to-date rebuild check thousands of files"""
     d = o.with_suffix('.d')
     if not d.exists(): return True
     mt = o.stat().st_mtime
     text = d.read_text(errors='replace').replace('\\\n', ' ')
     for dep in re.split(r'(?<!\\)\s+', text.split(':', 1)[-1]):
         dep = dep.replace('\\ ', ' ').strip()
-        if dep and os.path.exists(dep) and os.path.getmtime(dep) > mt: return True
+        if not dep: continue
+        if dep not in _DEP_MTIME:
+            try: _DEP_MTIME[dep] = os.path.getmtime(dep)
+            except OSError: _DEP_MTIME[dep] = float('inf')   # gone: rebuild, so the missing header is reported by the compiler
+        if _DEP_MTIME[dep] > mt: return True
     return False
 
 
@@ -194,7 +203,7 @@ def make_icons(src, app):
 
 _LISTED = {}
 def list_files(src):
-    """[(path, path relative to src with '/', size)] of a folder, by os.scandir (on Windows the sizes come with the listing, no stat per file: TotK's RomFS is 300,000 files).
+    """[(path, path relative to src with '/', size, mtime_ns)] of a folder, by os.scandir (on Windows the sizes come with the listing, no stat per file: TotK's RomFS is 300,000 files).
     Listed once per build"""
     src = Path(src)
     if src in _LISTED: return _LISTED[src]
@@ -205,7 +214,9 @@ def list_files(src):
             for e in it:
                 r = rel + e.name
                 if e.is_dir(follow_symlinks=False): stack.append((e.path, r + '/'))
-                else: out.append((e.path, r, e.stat(follow_symlinks=False).st_size))
+                else:
+                    st = e.stat(follow_symlinks=False)
+                    out.append((e.path, r, st.st_size, st.st_mtime_ns))
     out.sort(key=lambda x: x[1]); _LISTED[src] = out
     return out
 
@@ -215,18 +226,22 @@ def split_data(data, parts, stamp, name, skip_suffix=()):
     (another drive). A folder that a build with the same stamp and the same files filled is kept as it is; otherwise it is made again in <folder>.partial and swapped in,
     so it never mixes files from two builds. Returns (files, bytes)"""
     import concurrent.futures as cf
-    todo = [(f, f'{rel}/{r}', n) for rel, src in parts.items() for f, r, n in list_files(src) if not r.endswith(tuple(skip_suffix))]
-    count, size = len(todo), sum(n for _, _, n in todo)
-    sig = stamp + f'files\t{count}\nbytes\t{size}\n'
+    todo = [(f, f'{rel}/{r}', n, mt) for rel, src in parts.items() for f, r, n, mt in list_files(src) if not r.endswith(tuple(skip_suffix))]
+    count, size = len(todo), sum(n for _, _, n, _ in todo)
+    # The signature covers every file's path, size and mtime, not just the totals: a mod or shader
+    # library rebuilt at the same byte count must not reuse the previous data folder
+    digest = hashlib.sha256()
+    for _, r, n, mt in todo: digest.update(f'{r}\t{n}\t{mt}\n'.encode())
+    sig = stamp + f'files\t{count}\nbytes\t{size}\ndigest\t{digest.hexdigest()}\n'
     if (data / 'nxw_data.tsv').is_file() and (data / 'nxw_data.tsv').read_text(encoding='utf-8') == sig:
         t(f'split build: reusing the data folder {data} ({count:,} files, {size / 2**30:.2f} GB, the same build)')
         return count, size
     t(f'split build: game files and shader libraries go to {data} ({count:,} files, hard links on {min(32, (os.cpu_count() or 4) * 2)} threads)')
     tmp = data.with_name(data.name + '.partial')
     if tmp.exists(): shutil.rmtree(tmp)
-    for d in sorted({str(Path(r).parent) for _, r, _ in todo}): (tmp / d).mkdir(parents=True, exist_ok=True)
+    for d in sorted({str(Path(r).parent) for _, r, _, _ in todo}): (tmp / d).mkdir(parents=True, exist_ok=True)
     def one(item):
-        f, r, _ = item; dst = tmp / r
+        f, r = item[0], item[1]; dst = tmp / r
         try: os.link(f, dst)
         except OSError: shutil.copy2(f, dst)
     with cf.ThreadPoolExecutor(min(32, (os.cpu_count() or 4) * 2)) as ex: list(ex.map(one, todo, chunksize=256))
@@ -305,7 +320,10 @@ def main():
         lines = stamp.read_text(encoding='utf-8').splitlines() if stamp.exists() else []
         if f'game\t{game}' not in lines or f'inputs\t{inputs}' not in lines: die(f'the iOS shader libraries {msl_ios}/{msldir} are not a full build from this profile\'s current tables (inputs {inputs})')
         c1 = gd / 'c1_full.tsv'
-        if not (c1.exists() and c1.read_text(encoding='utf-8').splitlines()[:1] and c1.read_text(encoding='utf-8').splitlines()[0].startswith(f'# chain b-{v} inputs {inputs} ')):
+        c1_head = ''
+        if c1.exists():
+            with open(c1, encoding='utf-8') as fh: c1_head = fh.readline().rstrip('\n')
+        if not c1_head.startswith(f'# chain b-{v} inputs {inputs} '):
             die(f'{c1} is missing or not made from these libraries (chain {v}, inputs {inputs})')
 
     sdk = tc.ios_sdk() or die('no iPhoneOS SDK: set NXW_IOS_SDK (win/sdk/extract_xip.py extracts it from Xcode.xip)')
@@ -385,7 +403,7 @@ def main():
         sp = env.get('NXW_SPLIT_DATA', '')
         if sp and sp != '0':   # a split build: the app's "game data needed" screen (win/ios/DataHelp.m) names the data folder and its size
             dname = Path(sp).name if sp not in ('1', 'YES') else out_ipa.stem + '-data'
-            dsize = sum(n for d in (romfs, msl_ios / msldir, aoc if aoc and aoc.is_dir() else None) if d for _, _, n in list_files(d))   # listed once, reused by split_data
+            dsize = sum(n for d in (romfs, msl_ios / msldir, aoc if aoc and aoc.is_dir() else None) if d for _, _, n, _ in list_files(d))   # listed once, reused by split_data
             pl['NXWDataFolder'] = dname; pl['NXWDataSize'] = f'{dsize / 2**30:.1f} GB' if dsize >= 2**30 else f'{dsize / 2**20:.0f} MB'
         plistlib.dump(pl, f, fmt=plistlib.FMT_BINARY)
     (app / 'PkgInfo').write_bytes(b'APPL????')

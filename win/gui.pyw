@@ -178,10 +178,14 @@ class BuildButton(tk.Canvas):
     def _h(self, v): self.hover = v; self.draw()
 
     def set(self, state, label=None, frac=None, sub=None):
-        self.state = state
-        if label is not None: self.label = label
-        if frac is not None: self.frac = max(0.0, min(1.0, frac))
-        if sub is not None: self.sub = sub
+        # Progress events arrive far faster than the bar can move a pixel, and draw() paints the
+        # gradient a line per pixel: skip the repaint when nothing visible changed
+        new = (state, self.label if label is None else label,
+               self.frac if frac is None else max(0.0, min(1.0, frac)), self.sub if sub is None else sub)
+        if new == (self.state, self.label, self.frac, self.sub): return
+        if (new[0], new[1], new[3]) == (self.state, self.label, self.sub) and abs(new[2] - self.frac) * max(1, self.winfo_width()) < 1: 
+            self.frac = new[2]; return
+        self.state, self.label, self.frac, self.sub = new
         self.configure(cursor='hand2' if state in ('ready', 'done') else 'arrow'); self.draw()
 
     def _pill(self, w, upto, grad):   # the stadium shape filled with the gradient from x=0 to x=upto, one vertical line per pixel
@@ -477,19 +481,27 @@ class App(tk.Tk):
 
     def _cancel(self):
         if self.proc and self.proc.poll() is None:
-            subprocess.run(['taskkill', '/PID', str(self.proc.pid), '/T', '/F'], capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            # Popen, not run: taskkill on a build tree can take seconds and must not freeze the window
+            subprocess.Popen(['taskkill', '/PID', str(self.proc.pid), '/T', '/F'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self._write('Cancelled.\n', 'red'); self.cancelled = True
 
     def _pump(self):
+        # Bounded per tick and log lines batched: a build flooding output must not starve the
+        # window's own redraws (the rest is picked up 80 ms later)
+        lines = []
         try:
-            while True:
+            for _ in range(300):
                 kind, v = self.q.get_nowait()
+                if kind == 'line':
+                    if v.strip(): lines.append((v + '\n', 'red' if '[RED]' in v or 'Traceback' in v or 'Error' in v else None))
+                    continue
+                if lines: self._write_many(lines); lines = []
                 if kind == 'ev': self._event(v)
-                elif kind == 'line':
-                    if v.strip(): self._write(v + '\n', 'red' if '[RED]' in v or 'Traceback' in v or 'Error' in v else None)
                 elif kind == 'exit': self._done(v)
                 elif kind == 'doctor': self._doctor_done(v)
         except queue.Empty: pass
+        if lines: self._write_many(lines)
         self.after(80, self._pump)
 
     def _stage_text(self, k, name, step=''):
@@ -561,6 +573,11 @@ class App(tk.Tk):
 
     def _write(self, text, tag=None):
         self.log.configure(state='normal'); self.log.insert('end', text, tag); self.log.see('end'); self.log.configure(state='disabled')
+
+    def _write_many(self, lines):
+        self.log.configure(state='normal')
+        for text, tag in lines: self.log.insert('end', text, tag)
+        self.log.see('end'); self.log.configure(state='disabled')
 
     def _clear_log(self):
         self.log.configure(state='normal'); self.log.delete('1.0', 'end'); self.log.configure(state='disabled')
