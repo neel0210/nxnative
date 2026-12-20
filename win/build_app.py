@@ -35,29 +35,36 @@ def py(*args, env=None, capture=True):
 
 # ---- dm/host/Makefile, reproduced ----
 def host_sources(game_h_dir):
-    """(sources, include dirs) exactly as `make -n -B dmhost` lists them: SRC, GFX and the libvpx objects' sources; the include order of the host's link line, then libvpx's"""
+    """(sources, include dirs) from dm/host/Makefile's SRC and GFX lines, parsed (not exact-matched, so upstream additions flow in), plus the libvpx sources; include order of the host's link line, then libvpx's"""
     mk = (HOST / 'Makefile').read_text(encoding='utf-8')
-    want_src = 'SRC=main.c loader.c hle.c crash.c probe.c thread.c memstat.m haptics_apple.m $(sort $(wildcard hle_*.c)) front_mac.m entry.S'
-    want_gfx = 'GFX=$(sort $(wildcard ../gfx/*.c ../gfx/nvn/*.c ../gfx/nvn/*.m ../gfx/nvn/*.S ../gfx/tex/*.c ../gfx/tex/*.m ../gfx/vk/*.m ../gfx/gl/*.m))'
-    for w in (want_src, want_gfx):
-        if w not in mk: die(f'dm/host/Makefile changed ({w.split("=")[0]}= line): update host_sources() in win/build_app.py')
-    src = [HOST / n for n in 'main.c loader.c hle.c crash.c probe.c thread.c memstat.m haptics_apple.m'.split()]
-    src += sorted(HOST.glob('hle_*.c'), key=lambda p: p.name)
-    src += [HOST / 'front_mac.m', HOST / 'entry.S']
-    gfx = []
-    for pat in ('../gfx/*.c', '../gfx/nvn/*.c', '../gfx/nvn/*.m', '../gfx/nvn/*.S', '../gfx/tex/*.c', '../gfx/tex/*.m', '../gfx/vk/*.m', '../gfx/gl/*.m'):
-        d, g = pat.rsplit('/', 1)
-        gfx += [(HOST / d / p.name) for p in (HOST / d).glob(g)]
-    gfx = sorted(gfx, key=lambda p: os.path.relpath(p, HOST).replace('\\', '/'))   # make's $(sort) orders the words as text
+    def line(name):
+        m = re.search(rf'^{name}=(.*)$', mk, re.M)
+        if not m: die(f'dm/host/Makefile has no {name}= line: update host_sources() in win/build_app.py')
+        return m.group(1)
+    def expand(text):
+        # tokens in order; $(sort $(wildcard pat...)) expands sorted, plain names keep position
+        out, i = [], 0
+        for m in re.finditer(r'\$\(sort\s+\$\(wildcard\s+([^)]+)\)\)|(\S+)', text):
+            if m.group(1):
+                got = []
+                for one in m.group(1).split():
+                    got += list((HOST / one).parent.glob(Path(one).name))
+                out += sorted(got, key=lambda p: os.path.relpath(p, HOST).replace('\\', '/'))
+            elif m.group(2) not in ('$(sort', ')'):
+                out.append(HOST / m.group(2))
+        return out
+    src = expand(line('SRC'))
+    gfx = sorted(expand(line('GFX')), key=lambda p: os.path.relpath(p, HOST).replace('\\', '/'))   # make's $(sort) orders the words as text
     vpx = DM / 'third_party/libvpx'
     vpx_src = sorted(vpx.rglob('*.c'), key=lambda p: p.as_posix())
-    incs = [DM / 'gfx/nvn/include', DM / 'third_party/vulkan-headers/include', game_h_dir, vpx, DM / 'third_party/stb_vorbis', vpx / 'config']
+    incs = [DM / 'gfx/nvn/include', DM / 'third_party/vulkan-headers/include', game_h_dir, vpx,
+            DM / 'third_party/dav1d/include', DM / 'third_party/opus/include', DM / 'third_party/stb_vorbis', vpx / 'config']
     files = []
     for s in src + gfx + vpx_src:
         s = s.resolve()
         if s.stem.endswith('_mac'): continue   # Mac-only sources (front_mac.m): front_ios.m implements front.h
         if s.parent == (IOS / 'Sources').resolve(): continue   # iOS sources the host borrows are compiled once, as iOS sources
-        files.append(s)
+        if s not in files: files.append(s)
     dirs = []
     for s in files:
         if s.parent not in dirs: dirs.append(s.parent)

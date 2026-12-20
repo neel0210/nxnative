@@ -8246,8 +8246,8 @@ def write_packages(pkg, keys):
 
 def source_files(romfs, tag=''):
     """Physical or image-backed inputs, with portable slash-separated source labels."""
-    return sorted((os.path.join(dp, f).replace(os.sep, '/'), (tag + '/' if tag else '') + os.path.relpath(os.path.join(dp, f), romfs).replace(os.sep, '/'))   # '/' on every host: the paths sort and name packages as on a Mac
-                  for dp, _, fs in os.walk(romfs) for f in fs)
+    return sorted(((os.path.join(dp, f), (tag + '/' if tag else '') + os.path.relpath(os.path.join(dp, f), romfs).replace(os.sep, '/'))
+                  for dp, _, fs in os.walk(romfs) for f in fs), key=lambda e: e[1])   # sort by the portable label: same order and package names on every host
 
 
 def sdk_target_nvn2(main_v):
