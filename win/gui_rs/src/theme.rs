@@ -14,11 +14,13 @@ pub(crate) const CARD: Color32 = Color32::from_rgba_premultiplied(0x09, 0x09, 0x
 pub(crate) const FIELD: Color32 = Color32::from_rgba_premultiplied(0x05, 0x05, 0x05, 0xF2);
 pub(crate) const FIELD_HI: Color32 = Color32::from_rgb(0x16, 0x16, 0x18);
 pub(crate) const FIELD_HOVER: Color32 = Color32::from_rgb(0x20, 0x20, 0x24);
-pub(crate) const BORDER: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
-pub(crate) const BORDER_STRONG: Color32 = Color32::from_rgb(0x33, 0x33, 0x3B);
+// Hairlines one step brighter than before: a 1px stroke at 125-150% DPI
+// otherwise antialiases into the black and reads as blur, not a border.
+pub(crate) const BORDER: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x33);
+pub(crate) const BORDER_STRONG: Color32 = Color32::from_rgb(0x3E, 0x3E, 0x47);
 pub(crate) const TEXT: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF7);
-pub(crate) const MUTED: Color32 = Color32::from_rgb(0xA7, 0xA7, 0xB0);
-pub(crate) const FAINT: Color32 = Color32::from_rgb(0x72, 0x72, 0x7C);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(0xB4, 0xB4, 0xBC);
+pub(crate) const FAINT: Color32 = Color32::from_rgb(0x8B, 0x8B, 0x95);
 pub(crate) const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x2E, 0x63);
 pub(crate) const ACCENT_HI: Color32 = Color32::from_rgb(0xFF, 0x4D, 0x7E);
 pub(crate) const ACCENT_BG: Color32 = Color32::from_rgb(0x2A, 0x0E, 0x18);

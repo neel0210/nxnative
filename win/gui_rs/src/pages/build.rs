@@ -19,7 +19,7 @@ impl NxNativeApp {
                     ui.label(RichText::new("Build IPA").font(semibold(26.0)).color(TEXT));
                     ui.label(
                         RichText::new("Your game, built on this PC. No Mac required.")
-                            .size(12.5)
+                            .size(13.0)
                             .color(MUTED),
                     );
                 });
@@ -73,7 +73,7 @@ impl NxNativeApp {
                     c + Vec2::new(0.0, 32.0),
                     Align2::CENTER_CENTER,
                     "Click to choose files, or use the buttons below",
-                    FontId::proportional(11.5),
+                    FontId::proportional(12.0),
                     FAINT,
                 );
                 if resp
@@ -139,7 +139,7 @@ impl NxNativeApp {
                                         );
                                     });
                                 ui.add(
-                                    egui::Label::new(RichText::new(fname).size(12.5).color(TEXT))
+                                    egui::Label::new(RichText::new(fname).size(13.0).color(TEXT))
                                         .truncate(),
                                 );
                                 ui.with_layout(
@@ -328,7 +328,7 @@ impl NxNativeApp {
                     } else {
                         "More Options"
                     },
-                    FontId::proportional(12.5),
+                    FontId::proportional(13.0),
                     mc,
                 );
                 if mresp
@@ -430,8 +430,8 @@ impl NxNativeApp {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if !self.eta_text.is_empty() {
-                            ui.label(RichText::new(&self.eta_text).size(11.5).color(MUTED));
-                            ui.label(RichText::new("·").size(11.5).color(FAINT));
+                            ui.label(RichText::new(&self.eta_text).size(12.0).color(MUTED));
+                            ui.label(RichText::new("·").size(12.0).color(FAINT));
                         }
                         let (rect, resp) =
                             ui.allocate_exact_size(Vec2::new(52.0, 18.0), Sense::click());
@@ -439,7 +439,7 @@ impl NxNativeApp {
                             rect.left_center(),
                             Align2::LEFT_CENTER,
                             "Cancel",
-                            FontId::proportional(11.5),
+                            FontId::proportional(12.0),
                             MUTED,
                         );
                         if resp
@@ -621,7 +621,7 @@ impl NxNativeApp {
                 if self.is_busy() && !self.eta_text.is_empty() {
                     ui.label(
                         RichText::new(&self.eta_text)
-                            .size(11.5)
+                            .size(12.0)
                             .monospace()
                             .color(MUTED),
                     );

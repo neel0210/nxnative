@@ -10,7 +10,7 @@ impl NxNativeApp {
         ui.label(RichText::new("Settings").font(semibold(24.0)).color(TEXT));
         ui.label(
             RichText::new("Paths the builder uses. Changes save automatically.")
-                .size(12.5)
+                .size(13.0)
                 .color(MUTED),
         );
         ui.add_space(16.0);

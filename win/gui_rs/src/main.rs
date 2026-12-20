@@ -69,7 +69,7 @@ impl eframe::App for NxNativeApp {
                         ui.label(RichText::new("Doctor").font(semibold(24.0)).color(TEXT));
                         ui.label(
                             RichText::new("Toolchain, SDK, and Python packages a build needs.")
-                                .size(12.5)
+                                .size(13.0)
                                 .color(MUTED),
                         );
                         ui.add_space(16.0);
@@ -147,7 +147,11 @@ fn main() -> eframe::Result<()> {
     }
 
     let icon = image::load_from_memory(LOGO_PNG).ok().map(|img| {
-        let rgba = img.thumbnail(64, 64).into_rgba8();
+        // 256px exact Lanczos resize: Windows picks the taskbar/title-bar
+        // size it needs; a 64px thumbnail upscales blurry at 150-200% DPI.
+        let rgba = img
+            .resize_exact(256, 256, image::imageops::FilterType::Lanczos3)
+            .into_rgba8();
         egui::IconData {
             width: rgba.width(),
             height: rgba.height(),
@@ -171,7 +175,11 @@ fn main() -> eframe::Result<()> {
         // Glow/OpenGL: instant startup, no wgpu adapter enumeration waking
         // the discrete GPU. Vsync on so idle frames never spin.
         renderer: eframe::Renderer::Glow,
-        vsync: true,
+        vsync: true, // frame pacing locked to display: smooth, no tearing/spin
+        // No MSAA: requesting samples makes Glow fail to start outright on
+        // drivers/VMs without a matching GL config (verified under Xvfb).
+        // Crispness comes from integer font sizes, exact-size textures and
+        // hairline contrast instead — zero startup risk.
         multisampling: 0,
         ..Default::default()
     };

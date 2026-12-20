@@ -23,7 +23,7 @@ impl NxNativeApp {
                     ui.painter().circle_filled(ir.center(), 2.5, FAINT);
                 }
             }
-            ui.label(RichText::new(label).size(12.5).color(TEXT));
+            ui.label(RichText::new(label).size(13.0).color(TEXT));
         });
         ui.add_space(3.0);
     }
@@ -45,7 +45,7 @@ impl NxNativeApp {
                     }
                     ui.add_space(8.0);
                     ui.label(RichText::new("NXNative").font(semibold(19.0)).color(TEXT));
-                    ui.label(RichText::new("Windows Builder").size(11.5).color(MUTED));
+                    ui.label(RichText::new("Windows Builder").size(12.0).color(MUTED));
                 });
                 ui.add_space(22.0);
                 for (page, label, dot) in [
@@ -76,9 +76,9 @@ impl NxNativeApp {
                         Align2::LEFT_CENTER,
                         label,
                         if active {
-                            semibold(13.5)
+                            semibold(14.0)
                         } else {
-                            FontId::proportional(13.5)
+                            FontId::proportional(14.0)
                         },
                         if active { TEXT } else { MUTED },
                     );
@@ -146,7 +146,7 @@ impl NxNativeApp {
                     };
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                     ui.painter().circle_filled(ir.center(), 4.0, dot);
-                    ui.label(RichText::new(state).font(semibold(11.5)).color(TEXT));
+                    ui.label(RichText::new(state).font(semibold(12.0)).color(TEXT));
                     ui.add_space(14.0);
                     ui.label(
                         RichText::new(format!("CPU {jobs}/{cores} cores · below-normal priority"))
@@ -209,9 +209,9 @@ impl NxNativeApp {
                     Align2::CENTER_CENTER,
                     *name,
                     if i == current && self.is_busy() {
-                        semibold(11.5)
+                        semibold(12.0)
                     } else {
-                        FontId::proportional(11.5)
+                        FontId::proportional(12.0)
                     },
                     if done_all || (started && i <= current) {
                         TEXT
@@ -278,7 +278,7 @@ impl NxNativeApp {
                     );
                     ui.label(RichText::new(title).size(10.0).strong().color(FAINT));
                     ui.add(
-                        egui::Label::new(RichText::new(value).font(semibold(13.5)).color(TEXT))
+                        egui::Label::new(RichText::new(value).font(semibold(14.0)).color(TEXT))
                             .truncate(),
                     );
                     ui.add(egui::Label::new(RichText::new(sub).size(11.0).color(MUTED)).truncate());
@@ -303,7 +303,7 @@ impl NxNativeApp {
                         rect.right_center(),
                         Align2::RIGHT_CENTER,
                         label,
-                        FontId::proportional(11.5),
+                        FontId::proportional(12.0),
                         CYAN,
                     );
                     if resp

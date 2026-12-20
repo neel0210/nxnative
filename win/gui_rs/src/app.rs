@@ -181,8 +181,12 @@ impl NxNativeApp {
         let repo = find_repo(Some(&settings.repo_override)).or(initial_repo);
 
         let logo_tex = image::load_from_memory(LOGO_PNG).ok().map(|img| {
-            // Displayed at 64pt; a 1024px texture just wastes VRAM/upload time.
-            let rgba = img.thumbnail(160, 160).into_rgba8();
+            // Displayed at 64pt. Exact 128px (2x) Lanczos resize: pixel-true
+            // at 100-200% DPI; the old 160px thumbnail was a non-integer
+            // ratio at every scale and shimmered/softened on downscale.
+            let rgba = img
+                .resize_exact(128, 128, image::imageops::FilterType::Lanczos3)
+                .into_rgba8();
             let size = [rgba.width() as usize, rgba.height() as usize];
             let ci = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
             cc.egui_ctx

@@ -29,7 +29,7 @@ impl NxNativeApp {
                                 "{issues} required tool{} missing before building games.",
                                 if issues == 1 { "" } else { "s" }
                             ))
-                            .font(semibold(12.5))
+                            .font(semibold(13.0))
                             .color(TEXT),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -85,7 +85,7 @@ impl NxNativeApp {
                             if issues == 1 { "" } else { "s" }
                         )
                     };
-                    ui.label(RichText::new(sub).size(11.5).color(MUTED));
+                    ui.label(RichText::new(sub).size(12.0).color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.repairing {
