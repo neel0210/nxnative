@@ -113,6 +113,224 @@ pub enum WorkerMsg {
     BuildEvent(Value),
     BuildExit(Option<i32>),
     BuildSpawnError(String),
+    RepairLog(LogLine),
+    RepairDone { ok: bool, summary: String },
+}
+
+#[derive(Debug, Clone)]
+pub enum RepairKind {
+    Cmd {
+        label: String,
+        dedup_key: String,
+        program: String,
+        args: Vec<String>,
+    },
+    OpenUrl {
+        label: String,
+        url: String,
+    },
+}
+
+fn pip_cmd(py: &[String], pkg: &str, label: &str) -> RepairKind {
+    let mut args: Vec<String> = py[1..].to_vec();
+    args.extend(["-m", "pip", "install", "--disable-pip-version-check", "--no-input", pkg].into_iter().map(str::to_string));
+    RepairKind::Cmd {
+        label: label.to_string(),
+        dedup_key: format!("pip:{pkg}"),
+        program: py[0].clone(),
+        args,
+    }
+}
+
+fn winget_cmd(id: &str, label: &str) -> RepairKind {
+    RepairKind::Cmd {
+        label: label.to_string(),
+        dedup_key: format!("winget:{id}"),
+        program: "winget".to_string(),
+        args: [
+            "install",
+            "--id",
+            id,
+            "-e",
+            "--source",
+            "winget",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+    }
+}
+
+pub fn repair_action_for(check: &DoctorCheck, py_cmd: Option<&[String]>) -> Option<RepairKind> {
+    if check.ok {
+        return None;
+    }
+    let name = check.name.as_str();
+    if let Some(py) = py_cmd {
+        let pkg = match name {
+            "python module lz4.block" => Some("lz4"),
+            "python module capstone" => Some("capstone>=5,<6"),
+            "python module fontTools" => Some("fonttools"),
+            "python module zbic" => Some("zbic"),
+            "python module unicorn" => Some("unicorn"),
+            "python module PIL" => Some("pillow"),
+            "python zstd (compression.zstd / backports.zstd)" => Some("backports.zstd"),
+            _ => None,
+        };
+        if let Some(p) = pkg {
+            return Some(pip_cmd(py, p, "Install"));
+        }
+    }
+    match name {
+        "Python 3.12+" => Some(winget_cmd("Python.Python.3.12", "Install")),
+        ".NET SDK 10" => Some(winget_cmd("Microsoft.DotNet.SDK.10", "Install")),
+        "LLVM clang (20+)" | "ld64.lld (LLVM Mach-O linker)" => Some(winget_cmd("LLVM.LLVM", "Install")),
+        "zstd" => Some(winget_cmd("Meta.Zstandard", "Install")),
+        "spirv-cross" | "glslangValidator" => Some(winget_cmd("KhronosGroup.VulkanSDK", "Install")),
+        "iPhoneOS SDK 26+" => Some(RepairKind::OpenUrl {
+            label: "Download…".to_string(),
+            url: "https://developer.apple.com/download/all/".to_string(),
+        }),
+        "Metal compiler (iphoneos)" | "Metal compiler (macosx)" => Some(RepairKind::OpenUrl {
+            label: "Download…".to_string(),
+            url: "https://developer.apple.com/download/all/?q=metal%20developer%20tools%20for%20windows".to_string(),
+        }),
+        _ => None,
+    }
+}
+
+pub fn open_url(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+}
+
+pub fn spawn_repair(
+    commands: Vec<(String, Vec<String>)>,
+    cancel: Arc<AtomicBool>,
+    tx: Sender<WorkerMsg>,
+    ctx: egui::Context,
+) {
+    thread::spawn(move || {
+        let mut ok_all = true;
+        let mut failed_count = 0usize;
+        let total = commands.len();
+        for (idx, (program, args)) in commands.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(WorkerMsg::RepairLog(LogLine {
+                    text: "Cancelled.".to_string(),
+                    kind: LogKind::Error,
+                }));
+                let _ = tx.send(WorkerMsg::RepairDone {
+                    ok: false,
+                    summary: "Repair cancelled.".to_string(),
+                });
+                ctx.request_repaint();
+                return;
+            }
+            let display = format!("[{}/{total}] $ {} {}", idx + 1, program, args.join(" "));
+            let _ = tx.send(WorkerMsg::RepairLog(LogLine {
+                text: display,
+                kind: LogKind::Accent,
+            }));
+            ctx.request_repaint();
+
+            let mut cmd = Command::new(&program);
+            cmd.args(&args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    ok_all = false;
+                    failed_count += 1;
+                    let _ = tx.send(WorkerMsg::RepairLog(LogLine {
+                        text: format!("Failed to start {program}: {e}"),
+                        kind: LogKind::Error,
+                    }));
+                    ctx.request_repaint();
+                    continue;
+                }
+            };
+
+            if let Some(stderr) = child.stderr.take() {
+                let tx_e = tx.clone();
+                let ctx_e = ctx.clone();
+                thread::spawn(move || {
+                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                        if !line.trim().is_empty() {
+                            let _ = tx_e.send(WorkerMsg::RepairLog(LogLine {
+                                text: line,
+                                kind: LogKind::Warn,
+                            }));
+                            ctx_e.request_repaint();
+                        }
+                    }
+                });
+            }
+
+            if let Some(stdout) = child.stdout.take() {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        let _ = tx.send(WorkerMsg::RepairLog(LogLine {
+                            text: line,
+                            kind: LogKind::Normal,
+                        }));
+                        ctx.request_repaint();
+                    }
+                }
+            }
+
+            let status = child.wait();
+            match status {
+                Ok(s) if s.success() => {
+                    let _ = tx.send(WorkerMsg::RepairLog(LogLine {
+                        text: "Done.".to_string(),
+                        kind: LogKind::Ok,
+                    }));
+                }
+                Ok(s) if program.eq_ignore_ascii_case("winget") && s.code() == Some(WINGET_NO_APPLICABLE_UPDATE) => {
+                    let _ = tx.send(WorkerMsg::RepairLog(LogLine {
+                        text: "Already installed (up to date).".to_string(),
+                        kind: LogKind::Ok,
+                    }));
+                }
+                Ok(s) => {
+                    ok_all = false;
+                    failed_count += 1;
+                    let _ = tx.send(WorkerMsg::RepairLog(LogLine {
+                        text: format!("Exited with code {:?}.", s.code()),
+                        kind: LogKind::Error,
+                    }));
+                }
+                Err(e) => {
+                    ok_all = false;
+                    failed_count += 1;
+                    let _ = tx.send(WorkerMsg::RepairLog(LogLine {
+                        text: format!("Wait error: {e}"),
+                        kind: LogKind::Error,
+                    }));
+                }
+            }
+            ctx.request_repaint();
+        }
+        let summary = if ok_all {
+            format!("Installed {total} item(s). Rechecking environment…")
+        } else {
+            format!("{failed_count} of {total} install step(s) failed. See log below.")
+        };
+        let _ = tx.send(WorkerMsg::RepairDone { ok: ok_all, summary });
+        ctx.request_repaint();
+    });
 }
 
 pub fn is_repo(p: &Path) -> bool {
@@ -535,6 +753,81 @@ fn same_file_identity(a: &Path, b: &Path) -> bool {
     }
 }
 
+const WINGET_NO_APPLICABLE_UPDATE: i32 = -1978335189; // 0x8A15002B: already installed, up to date
+
+fn enhanced_path() -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut push_unique = |p: String| {
+        if !p.is_empty() && !parts.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+            parts.push(p);
+        }
+    };
+    if let Ok(cur) = env::var("PATH") {
+        for s in cur.split(';') {
+            push_unique(s.to_string());
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in [
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            r"HKCU\Environment",
+        ] {
+            if let Ok(out) = Command::new("reg")
+                .args(["query", key, "/v", "Path"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                let txt = String::from_utf8_lossy(&out.stdout);
+                for line in txt.lines() {
+                    if let Some(idx) = line.find("REG_EXPAND_SZ").or_else(|| line.find("REG_SZ")) {
+                        let rest = line[idx..].splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim();
+                        for s in rest.split(';') {
+                            let expanded = expand_env_vars(s);
+                            push_unique(expanded);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(pf) = env::var("ProgramFiles") {
+            let llvm = PathBuf::from(&pf).join("LLVM").join("bin");
+            if llvm.is_dir() {
+                push_unique(llvm.to_string_lossy().to_string());
+            }
+            let dn = PathBuf::from(&pf).join("dotnet");
+            if dn.is_dir() {
+                push_unique(dn.to_string_lossy().to_string());
+            }
+        }
+        if let Ok(la) = env::var("LOCALAPPDATA") {
+            let links = PathBuf::from(&la).join("Microsoft").join("WinGet").join("Links");
+            if links.is_dir() {
+                push_unique(links.to_string_lossy().to_string());
+            }
+        }
+    }
+    parts.join(";")
+}
+
+#[cfg(windows)]
+fn expand_env_vars(s: &str) -> String {
+    let mut out = s.to_string();
+    for var in ["SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+        let token = format!("%{var}%");
+        if out.to_ascii_lowercase().contains(&token.to_ascii_lowercase()) {
+            if let Ok(val) = env::var(var) {
+                let low_out = out.to_ascii_lowercase();
+                let low_tok = token.to_ascii_lowercase();
+                if let Some(pos) = low_out.find(&low_tok) {
+                    out.replace_range(pos..pos + token.len(), &val);
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn spawn_doctor(repo: Option<PathBuf>, py_cmd: Option<Vec<String>>, tx: Sender<WorkerMsg>, ctx: egui::Context) {
     thread::spawn(move || {
         let res = (|| -> Result<Vec<DoctorCheck>, String> {
@@ -545,6 +838,7 @@ pub fn spawn_doctor(repo: Option<PathBuf>, py_cmd: Option<Vec<String>>, tx: Send
                 cmd.arg(a);
             }
             cmd.arg(r.join("win").join("doctor.py")).arg("--json");
+            cmd.env("PATH", enhanced_path());
             cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
             #[cfg(windows)]
             cmd.creation_flags(CREATE_NO_WINDOW);
@@ -629,6 +923,7 @@ pub fn spawn_build(
         }
 
         cmd.current_dir(&repo)
+            .env("PATH", enhanced_path())
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8")
             .stdout(Stdio::piped())

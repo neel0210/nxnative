@@ -4,15 +4,16 @@ mod core;
 
 use core::{
     file_kind_badge, find_python, find_repo, format_seconds, human_bytes, is_game_file,
-    kill_process_tree, load_settings, reveal_in_explorer, save_settings, settings_path,
-    spawn_build, spawn_doctor, stage_folder, DoctorCheck, GuiSettings, LogKind, LogLine, WorkerMsg,
-    GUI_VERSION,
+    kill_process_tree, load_settings, open_url, repair_action_for, reveal_in_explorer,
+    save_settings, settings_path, spawn_build, spawn_doctor, spawn_repair, stage_folder,
+    DoctorCheck, GuiSettings, LogKind, LogLine, RepairKind, WorkerMsg, GUI_VERSION,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin,
     Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 use serde_json::Value;
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -469,6 +470,10 @@ struct NxNativeApp {
 
     env_checks: Vec<DoctorCheck>,
     checking_env: bool,
+    repairing: bool,
+    repair_cancel: Arc<AtomicBool>,
+    repair_logs: Vec<LogLine>,
+    repair_summary: Option<(bool, String)>,
     show_env_panel: bool,
     env_issues_only: bool,
     show_more_options: bool,
@@ -528,6 +533,10 @@ impl NxNativeApp {
             rx,
             env_checks: Vec::new(),
             checking_env: true,
+            repairing: false,
+            repair_cancel: Arc::new(AtomicBool::new(false)),
+            repair_logs: Vec::new(),
+            repair_summary: None,
             show_env_panel: false,
             env_issues_only: true,
             show_more_options: false,
@@ -593,6 +602,38 @@ impl NxNativeApp {
             .iter()
             .filter(|c| c.required && !c.ok)
             .count()
+    }
+
+    fn collect_auto_repairs(&self) -> Vec<(String, Vec<String>)> {
+        let py = find_python(Some(&self.settings.python_override));
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for c in &self.env_checks {
+            if let Some(RepairKind::Cmd {
+                dedup_key,
+                program,
+                args,
+                ..
+            }) = repair_action_for(c, py.as_deref())
+            {
+                if seen.insert(dedup_key) {
+                    out.push((program, args));
+                }
+            }
+        }
+        out
+    }
+
+    fn start_repair(&mut self, commands: Vec<(String, Vec<String>)>, ctx: &egui::Context) {
+        if self.repairing || commands.is_empty() {
+            return;
+        }
+        self.show_env_panel = true;
+        self.repairing = true;
+        self.repair_summary = None;
+        self.repair_logs.clear();
+        self.repair_cancel = Arc::new(AtomicBool::new(false));
+        spawn_repair(commands, self.repair_cancel.clone(), self.tx.clone(), ctx.clone());
     }
 
     fn recheck_env(&mut self, ctx: &egui::Context) {
@@ -838,6 +879,14 @@ impl NxNativeApp {
                 WorkerMsg::DoctorDone(checks) => {
                     self.checking_env = false;
                     self.env_checks = checks;
+                }
+                WorkerMsg::RepairLog(line) => {
+                    self.repair_logs.push(line);
+                }
+                WorkerMsg::RepairDone { ok, summary } => {
+                    self.repairing = false;
+                    self.repair_summary = Some((ok, summary));
+                    self.recheck_env(ctx);
                 }
                 WorkerMsg::StageProgress { done, total, name } => {
                     if self.staging {
@@ -1466,11 +1515,12 @@ impl NxNativeApp {
 
     fn draw_env_banner_or_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let issues = self.required_issue_count();
-        if issues == 0 && !self.show_env_panel {
+        if issues == 0 && !self.show_env_panel && !self.repairing {
             return;
         }
+        let auto_repairs = self.collect_auto_repairs();
 
-        if !self.show_env_panel {
+        if !self.show_env_panel && !self.repairing {
             // Compact slim banner — keeps Build a Game front and center
             egui::Frame::new()
                 .fill(WARN_BG)
@@ -1490,6 +1540,11 @@ impl NxNativeApp {
                             .color(TEXT),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !auto_repairs.is_empty()
+                                && primary_button(ui, "Install All", true, 96.0).clicked()
+                            {
+                                self.start_repair(auto_repairs.clone(), ctx);
+                            }
                             if secondary_button(ui, "View details", true).clicked() {
                                 self.show_env_panel = true;
                             }
@@ -1503,7 +1558,10 @@ impl NxNativeApp {
             return;
         }
 
-        // Expanded Environment Check panel
+        // Expanded Environment Check & Repair panel
+        let py_now = find_python(Some(&self.settings.python_override));
+        let mut pending_single: Option<(String, Vec<String>)> = None;
+
         card_frame(CARD, BORDER).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
@@ -1514,11 +1572,13 @@ impl NxNativeApp {
                 }
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Environment Check")
+                        RichText::new("Environment Check & Repair")
                             .font(semibold(14.0))
                             .color(TEXT),
                     );
-                    let sub = if self.checking_env {
+                    let sub = if self.repairing {
+                        "Installing missing dependencies…".to_string()
+                    } else if self.checking_env {
                         "Checking toolchain, SDK, and Python packages…".to_string()
                     } else if issues == 0 {
                         "All required tools and Python packages are installed.".to_string()
@@ -1531,28 +1591,36 @@ impl NxNativeApp {
                     ui.label(RichText::new(sub).size(11.5).color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-                    if xresp.hovered() {
-                        ui.painter()
-                            .rect_filled(xr, CornerRadius::same(6), FIELD_HOVER);
-                    }
-                    draw_x(ui.painter(), xr.center(), 4.5, MUTED);
-                    if xresp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.show_env_panel = false;
-                    }
-                    if secondary_button(ui, "Recheck", !self.checking_env).clicked() {
-                        self.recheck_env(ctx);
-                    }
-                    let filter_txt = if self.env_issues_only {
-                        "Show all"
+                    if self.repairing {
+                        if danger_button(ui, "Cancel").clicked() {
+                            self.repair_cancel.store(true, Ordering::Relaxed);
+                        }
                     } else {
-                        "Issues only"
-                    };
-                    if secondary_button(ui, filter_txt, true).clicked() {
-                        self.env_issues_only = !self.env_issues_only;
+                        let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        if xresp.hovered() {
+                            ui.painter().rect_filled(xr, CornerRadius::same(6), FIELD_HOVER);
+                        }
+                        draw_x(ui.painter(), xr.center(), 4.5, MUTED);
+                        if xresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            self.show_env_panel = false;
+                        }
+                        if secondary_button(ui, "Recheck", !self.checking_env).clicked() {
+                            self.recheck_env(ctx);
+                        }
+                        let filter_txt = if self.env_issues_only {
+                            "Show all"
+                        } else {
+                            "Issues only"
+                        };
+                        if secondary_button(ui, filter_txt, true).clicked() {
+                            self.env_issues_only = !self.env_issues_only;
+                        }
+                        if !auto_repairs.is_empty() {
+                            let label = format!("Install All ({})", auto_repairs.len());
+                            if primary_button(ui, &label, true, 114.0).clicked() {
+                                self.start_repair(auto_repairs.clone(), ctx);
+                            }
+                        }
                     }
                 });
             });
@@ -1566,7 +1634,7 @@ impl NxNativeApp {
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("env_list")
-                        .max_height(240.0)
+                        .max_height(230.0)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             let mut shown = 0usize;
@@ -1618,6 +1686,24 @@ impl NxNativeApp {
                                             );
                                         }
                                     });
+                                    if !c.ok {
+                                        if let Some(action) = repair_action_for(c, py_now.as_deref()) {
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                match action {
+                                                    RepairKind::Cmd { label, program, args, .. } => {
+                                                        if secondary_button(ui, &label, !self.repairing).clicked() {
+                                                            pending_single = Some((program, args));
+                                                        }
+                                                    }
+                                                    RepairKind::OpenUrl { label, url } => {
+                                                        if secondary_button(ui, &label, true).clicked() {
+                                                            open_url(&url);
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    }
                                 });
                             }
                             if shown == 0 {
@@ -1625,7 +1711,60 @@ impl NxNativeApp {
                             }
                         });
                 });
+
+            if self.repairing || !self.repair_logs.is_empty() {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if self.repairing {
+                        ui.label(RichText::new("Running installer…").font(semibold(12.0)).color(ACCENT));
+                    } else if let Some((ok, ref summary)) = self.repair_summary {
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        if ok {
+                            draw_check(ui.painter(), ir.center(), 5.5, OK);
+                        } else {
+                            draw_x(ui.painter(), ir.center(), 4.0, BAD);
+                        }
+                        ui.label(RichText::new(summary).font(semibold(12.0)).color(if ok { OK } else { BAD }));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !self.repairing && secondary_button(ui, "Clear Log", true).clicked() {
+                            self.repair_logs.clear();
+                            self.repair_summary = None;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(FIELD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("repair_logs")
+                            .max_height(150.0)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for line in &self.repair_logs {
+                                    let col = match line.kind {
+                                        LogKind::Normal => Color32::from_rgb(0xE0, 0xE0, 0xE8),
+                                        LogKind::Dim => FAINT,
+                                        LogKind::Ok => OK,
+                                        LogKind::Error => BAD,
+                                        LogKind::Accent => ACCENT,
+                                        LogKind::Warn => WARN,
+                                    };
+                                    ui.label(RichText::new(&line.text).size(11.0).monospace().color(col));
+                                }
+                            });
+                    });
+            }
         });
+
+        if let Some(cmd) = pending_single {
+            self.start_repair(vec![cmd], ctx);
+        }
         ui.add_space(14.0);
     }
 
