@@ -1592,7 +1592,7 @@ impl NxNativeApp {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.repairing {
-                        if danger_button(ui, "Cancel").clicked() {
+                        if secondary_button(ui, "Cancel", true).clicked() {
                             self.repair_cancel.store(true, Ordering::Relaxed);
                         }
                     } else {
