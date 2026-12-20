@@ -24,5 +24,14 @@ class SetupAll(unittest.TestCase):
         sa.save_state({'pending': 'xcode-xip'})
         self.assertEqual(sa.load_state().get('pending'), 'xcode-xip')
 
+    def test_run_missing_exe_is_clean_127(self):
+        self.assertEqual(sa.run(['definitely-not-a-real-exe-xyz']), 127)
+    def test_run_dry_never_executes(self):
+        self.assertEqual(sa.run(['definitely-not-a-real-exe-xyz'], dry=True, retries=3), 0)
+    def test_state_save_is_atomic_no_tmp_left(self):
+        sa.save_state({'pending': 'metal-tools'})
+        self.assertFalse(sa.STATE.with_suffix('.tmp').exists())
+        self.assertEqual(sa.load_state().get('pending'), 'metal-tools')
+
 if __name__ == '__main__':
     unittest.main()

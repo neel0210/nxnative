@@ -49,13 +49,35 @@ def load_state():
 
 
 def save_state(st):
-    STATE.write_text(json.dumps(st, indent=1), encoding='utf-8')
+    # Atomic: a crash/power cut mid-write must not corrupt resume state.
+    tmp = STATE.with_suffix('.tmp')
+    tmp.write_text(json.dumps(st, indent=1), encoding='utf-8')
+    os.replace(tmp, STATE)
 
 
-def run(cmd, dry=False):
-    log('$ ' + ' '.join(str(c) for c in cmd))
-    if dry: return 0
-    return subprocess.run([str(c) for c in cmd]).returncode
+def run(cmd, dry=False, retries=1, timeout=None):
+    """Run streaming to the GUI log; retry transient failures with backoff.
+    A missing executable is a clean 127, never a traceback that kills setup."""
+    for attempt in range(1, retries + 1):
+        log('$ ' + ' '.join(str(c) for c in cmd) + (f'  (attempt {attempt}/{retries})' if retries > 1 else ''))
+        if dry: return 0
+        try:
+            rc = subprocess.run([str(c) for c in cmd], timeout=timeout).returncode
+        except FileNotFoundError as e:
+            log(f'[!] not found: {e.filename or cmd[0]}'); return 127
+        except subprocess.TimeoutExpired:
+            log(f'[!] timed out after {timeout}s'); rc = 124
+        if rc == 0 or attempt == retries: return rc
+        wait = 5 * attempt
+        log(f'[!] exited {rc}; retrying in {wait}s…'); time.sleep(wait)
+    return rc
+
+
+def is_admin():
+    if not WINDOWS: return False
+    try:
+        import ctypes; return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception: return False
 
 
 def downloads_dir():
@@ -68,7 +90,10 @@ def find_download(patterns, extra_dirs=()):
     for d in [downloads_dir(), *extra_dirs]:
         if d.is_dir():
             for pat in patterns:
-                hits += [p for p in d.glob(pat) if p.suffix.lower() not in ('.crdownload', '.part', '.download')]
+                hits += [p for p in d.glob(pat)
+                         if p.suffix.lower() not in ('.crdownload', '.part', '.download')
+                         and p.stat().st_size > 0
+                         and not any(Path(str(p) + ext).exists() for ext in ('.crdownload', '.part'))]
     return max(hits, key=lambda p: p.stat().st_mtime) if hits else None
 
 
@@ -174,19 +199,33 @@ def main():
     st = load_state()
     total = 4
     if not args.skip_packages:
-        log(f'[1/{total}] winget packages')
+        log(f'[1/{total}] winget packages' + ('' if is_admin() else ' (not elevated: user-scope installs, elevation only if a package demands it)'))
         if WINDOWS and shutil.which('winget'):
-            for name, wid in WINGET:
-                if st.get(f'winget:{wid}'): log(f'[ok] {name} (done earlier)'); continue
-                rc = run(['winget', 'install', '--id', wid, '-e', '--source', 'winget',
-                          '--accept-package-agreements', '--accept-source-agreements'], dry=args.dry_run)
+            for i, (name, wid) in enumerate(WINGET, 1):
+                if st.get(f'winget:{wid}'): log(f'[ok] ({i}/{len(WINGET)}) {name} (done earlier)'); continue
+                log(f'[{i}/{len(WINGET)}] installing {name}…')
+                base = ['winget', 'install', '--id', wid, '-e', '--source', 'winget', '--silent',
+                        '--disable-interactivity', '--accept-package-agreements', '--accept-source-agreements']
+                rc = run(base, dry=args.dry_run, retries=3, timeout=1800)
+                if rc not in (0, -1978335189) and not is_admin():
+                    # Some installers demand elevation machine-wide; user scope avoids UAC entirely.
+                    log(f'[!] {name}: retrying with --scope user (no elevation needed)')
+                    rc = run(base + ['--scope', 'user'], dry=args.dry_run, retries=2, timeout=1800)
                 if rc in (0, -1978335189): st[f'winget:{wid}'] = True; save_state(st)  # ok / already up to date
                 else: log(f'[!] {name}: winget exited {rc} (continuing; doctor will tell the truth)')
         else:
             log('(winget not available here; skipping — install the packages manually, see README)')
         log(f'[2/{total}] pip packages')
-        rc = run([sys.executable, '-m', 'pip', 'install', '--upgrade', *PIP], dry=args.dry_run)
-        if rc == 0: st['pip'] = True; save_state(st)
+        pip_ok = True
+        for i, pkg in enumerate(PIP, 1):
+            log(f'[{i}/{len(PIP)}] pip {pkg}…')
+            rc = run([sys.executable, '-m', 'pip', 'install', '--upgrade', '--quiet',
+                      '--disable-pip-version-check', '--retries', '5', '--timeout', '60', pkg],
+                     dry=args.dry_run, retries=3, timeout=900)
+            if rc != 0:
+                pip_ok = False
+                log(f'[!] pip {pkg} exited {rc} (continuing; doctor will tell the truth)')
+        if pip_ok: st['pip'] = True; save_state(st)
     log(f'[3/{total}] Apple downloads (Xcode SDK + Metal Developer Tools)')
     setup_apple(args, st)
     log(f'[4/{total}] doctor recheck')
