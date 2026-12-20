@@ -122,12 +122,13 @@ static void bc7_block(const uint8_t *p, uint8_t *out, size_t pitch) {
     int i1[16], i2[16];
     for (int i = 0; i < 16; i++) i1[i] = (int)bits_get(&b, m->ib - is_anchor(m->ns, part, i));
     if (m->ib2) for (int i = 0; i < 16; i++) i2[i] = (int)bits_get(&b, m->ib2 - (i == 0));
+    const uint8_t *w1 = weights(m->ib), *w2 = m->ib2 ? weights(m->ib2) : w1;
     for (int i = 0; i < 16; i++) {
         int s = subset_of(m->ns, part, i), px[4];
-        int ci = i1[i], cbits = m->ib, ai = i1[i], abits = m->ib;
-        if (m->ib2) { if (isel) { ci = i2[i]; cbits = m->ib2; } else { ai = i2[i]; abits = m->ib2; } }
-        for (int c = 0; c < 3; c++) px[c] = interp(ep[2 * s][c], ep[2 * s + 1][c], weights(cbits)[ci]);
-        px[3] = interp(ep[2 * s][3], ep[2 * s + 1][3], weights(abits)[ai]);
+        int cw = w1[i1[i]], aw = cw;
+        if (m->ib2) { if (isel) cw = w2[i2[i]]; else aw = w2[i2[i]]; }
+        for (int c = 0; c < 3; c++) px[c] = interp(ep[2 * s][c], ep[2 * s + 1][c], cw);
+        px[3] = interp(ep[2 * s][3], ep[2 * s + 1][3], aw);
         if (rot) { int t = px[3]; px[3] = px[rot - 1]; px[rot - 1] = t; }
         uint8_t *o = out + (i >> 2) * pitch + (i & 3) * 4;
         o[0] = (uint8_t)px[0]; o[1] = (uint8_t)px[1]; o[2] = (uint8_t)px[2]; o[3] = (uint8_t)px[3];
@@ -256,7 +257,12 @@ int bc_soft_block(uint32_t pf, const uint8_t *p, uint8_t *out, size_t pitch) {
 // Block mode (ASTC spec "Block mode", bits 10:0): bits 1:0 and 4 give the weight range, 3:2 = 00 with B (8:7) = 0 and A (6:5) = 2 a 4x4 grid; 0x42 = 2-bit weights, 0x53 = 3-bit.
 // Endpoint values from bit 17 up, v0 v1 ... = e0.r e1.r e0.g e1.g e0.b e1.b (e0.a e1.a); weights from bit 127 down, texel 0 first, each weight's bits LSB first.
 // The decoder swaps to blue contraction when e1's RGB sum is below e0's: the endpoints are ordered so it never does (weights mirrored, the weight tables are symmetric)
-static void put_bits(uint8_t *o, int pos, uint32_t v, int n) { for (int i = 0; i < n; i++) if (v >> i & 1) o[(pos + i) >> 3] |= (uint8_t)(1u << ((pos + i) & 7)); }
+// The block is assembled in two 64-bit words (bit 0 = the first byte's low bit) and written out
+// byte by byte: this runs per uploaded block, and the bit-at-a-time form was a visible share of it
+static void put_bits(uint64_t w[2], int pos, uint32_t v, int n) {
+    if (pos < 64) { w[0] |= (uint64_t)v << pos; if (pos + n > 64) w[1] |= (uint64_t)v >> (64 - pos); }
+    else w[1] |= (uint64_t)v << (pos - 64);
+}
 static void astc_write(uint8_t *o, int nc, int e[2][4], const uint8_t *wi, int wbits) {
     uint8_t m[16];
     if (e[1][0] + e[1][1] + e[1][2] < e[0][0] + e[0][1] + e[0][2]) {
@@ -264,11 +270,15 @@ static void astc_write(uint8_t *o, int nc, int e[2][4], const uint8_t *wi, int w
         for (int i = 0; i < 16; i++) m[i] = (uint8_t)((1 << wbits) - 1 - wi[i]);
         wi = m;
     }
-    memset(o, 0, 16);
-    put_bits(o, 0, wbits == 2 ? 0x42 : 0x53, 11); put_bits(o, 13, nc == 3 ? 8 : 12, 4);   // bits 12:11 = 0: one partition
-    for (int c = 0; c < nc; c++) { put_bits(o, 17 + 16 * c, (uint32_t)e[0][c], 8); put_bits(o, 25 + 16 * c, (uint32_t)e[1][c], 8); }
-    for (int i = 0; i < 16; i++)
-        for (int k = 0; k < wbits; k++) if (wi[i] >> k & 1) { int b = 127 - (i * wbits + k); o[b >> 3] |= (uint8_t)(1u << (b & 7)); }
+    uint64_t w[2] = {0, 0};
+    put_bits(w, 0, wbits == 2 ? 0x42 : 0x53, 11); put_bits(w, 13, nc == 3 ? 8 : 12, 4);   // bits 12:11 = 0: one partition
+    for (int c = 0; c < nc; c++) { put_bits(w, 17 + 16 * c, (uint32_t)e[0][c], 8); put_bits(w, 25 + 16 * c, (uint32_t)e[1][c], 8); }
+    // Weights from bit 127 down, texel 0 first, each weight's bits LSB first: a weight's field is
+    // the wbits bits ending at 127 - i*wbits, holding the weight bit-reversed
+    static const uint8_t rev2[4] = {0, 2, 1, 3}, rev3[8] = {0, 4, 2, 6, 1, 5, 3, 7};
+    const uint8_t *rev = wbits == 2 ? rev2 : rev3;
+    for (int i = 0; i < 16; i++) put_bits(w, 128 - (i + 1) * wbits, rev[wi[i]], wbits);
+    for (int i = 0; i < 8; i++) { o[i] = (uint8_t)(w[0] >> (8 * i)); o[i + 8] = (uint8_t)(w[1] >> (8 * i)); }
 }
 static int clamp255(float v) { int i = (int)(v + 0.5f); return i < 0 ? 0 : i > 255 ? 255 : i; }
 // px: 16 texels RGBA8, row-major. Fit: the principal axis (power iteration from the bounding box diagonal), endpoints at the extreme projections, nearest weights, then one
@@ -280,7 +290,8 @@ static void astc_encode(const uint8_t *px, uint8_t *o) {
     for (int i = 0; i < 16; i++) for (int c = 0; c < nc; c++) { float v = px[i * 4 + c]; m[c] += v; if (v < lo[c]) lo[c] = v; if (v > hi[c]) hi[c] = v; }
     for (int c = 0; c < nc; c++) m[c] /= 16;
     float cv[4][4] = {{0}};
-    for (int i = 0; i < 16; i++) for (int a = 0; a < nc; a++) for (int b = 0; b < nc; b++) cv[a][b] += (px[i * 4 + a] - m[a]) * (px[i * 4 + b] - m[b]);
+    for (int i = 0; i < 16; i++) for (int a = 0; a < nc; a++) for (int b = a; b < nc; b++) cv[a][b] += (px[i * 4 + a] - m[a]) * (px[i * 4 + b] - m[b]);
+    for (int a = 0; a < nc; a++) for (int b = a + 1; b < nc; b++) cv[b][a] = cv[a][b];   // symmetric: half the multiply-adds, same values
     float ax[4] = {0}; for (int c = 0; c < nc; c++) ax[c] = hi[c] - lo[c];
     for (int it = 0; it < 4; it++) {
         float n[4] = {0}, l = 0;   // scaled by the largest component (no square root: the projections below divide by the axis's squared length)

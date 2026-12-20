@@ -1217,22 +1217,40 @@ int dm_mem_guard(void) {
 int dm_mem_guard_flushes(void) { return g_mem_flushes; }
 static void disc_queue(const void *mem, size_t len) {
     if (!disc_on() || !mem || !len) return;
-    uintptr_t pg = (uintptr_t)getpagesize(), a = ((uintptr_t)mem + pg - 1) & ~(pg - 1), b = ((uintptr_t)mem + len) & ~(pg - 1);
+    static uintptr_t pg; if (!pg) pg = (uintptr_t)getpagesize();
+    uintptr_t a = ((uintptr_t)mem + pg - 1) & ~(pg - 1), b = ((uintptr_t)mem + len) & ~(pg - 1);
     if (b <= a) return;
     pthread_mutex_lock(&g_disc_mu);
+    // A texture re-uploaded before the queue drains queues the same range again: keep one entry,
+    // with the newest fence, instead of madvising the same pages repeatedly
+    for (size_t i = g_disc_n; i-- > 0;) if (g_disc[i].a == a && g_disc[i].n == b - a) { g_disc[i].fence = g_fence + 1; pthread_mutex_unlock(&g_disc_mu); return; }
     if (g_disc_n == g_disc_cap) { size_t c = g_disc_cap ? g_disc_cap * 2 : 256; disc_t *nd = realloc(g_disc, c * sizeof *nd); if (!nd) { pthread_mutex_unlock(&g_disc_mu); return; } g_disc = nd; g_disc_cap = c; }
     g_disc[g_disc_n++] = (disc_t){a, b - a, g_fence + 1};
     pthread_mutex_unlock(&g_disc_mu);
 }
 static void disc_drain(void) {
-    if (g_disc_on != 1) return;
+    if (g_disc_on != 1 || !g_disc_n) return;
+    // Take the ready entries out under the lock, madvise after releasing it: a scene load can
+    // queue thousands of ranges, and holding g_disc_mu across their madvise calls stalls the
+    // upload path that queues behind it (a frame-time spike exactly when memory is tight)
+    disc_t *ready = NULL; size_t rn = 0;
     pthread_mutex_lock(&g_disc_mu);
-    size_t k = 0;
-    for (size_t i = 0; i < g_disc_n; i++) {
-        if (g_disc[i].fence <= g_done) { if (!madvise((void *)g_disc[i].a, g_disc[i].n, MADV_FREE_REUSABLE)) g_disc_bytes += g_disc[i].n; }
-        else g_disc[k++] = g_disc[i];
-    }
-    g_disc_n = k;
+    if (g_disc_n) ready = malloc(g_disc_n * sizeof *ready);
+    if (ready) {
+        size_t k = 0;
+        for (size_t i = 0; i < g_disc_n; i++) {
+            if (g_disc[i].fence <= g_done) ready[rn++] = g_disc[i];
+            else g_disc[k++] = g_disc[i];
+        }
+        g_disc_n = k;
+    }   // no memory for the list: leave the queue for the next drain
+    pthread_mutex_unlock(&g_disc_mu);
+    if (!rn) { free(ready); return; }
+    uint64_t freed = 0;
+    for (size_t i = 0; i < rn; i++) if (!madvise((void *)ready[i].a, ready[i].n, MADV_FREE_REUSABLE)) freed += ready[i].n;
+    free(ready);
+    pthread_mutex_lock(&g_disc_mu);
+    g_disc_bytes += freed;
     uint64_t b = g_disc_bytes;
     pthread_mutex_unlock(&g_disc_mu);
     if (b >= g_disc_logged + (256ull << 20)) { g_disc_logged = b; MLOG("texture memory saver: %.2f GB of texture copies returned to the system so far", b / 1073741824.0); }
