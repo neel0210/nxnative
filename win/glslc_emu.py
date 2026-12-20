@@ -1,3 +1,11 @@
+# WIP -- QUARANTINED, not part of the build pipeline: nothing in win/build_ipa_windows.py
+# starts this module, and the supported route for run-time GLSLC shaders stays the device
+# capture (a capture IPA, then the folder the app wrote). Do not wire this in or ship a
+# build that depends on it until it has been verified end to end against a real game:
+# known unfinished pieces include glslc_module below, whose module scan does not yet
+# discriminate (every subsdk is tried), and the SDK stubbing in Glslc.stub_sdk, which is
+# heuristic. Kept in tree so the experiment is not lost; treat its output as untrusted.
+#
 # The game's own GLSLC (NVIDIA's offline GLSL compiler, linked into a subsdk) run on the PC in the ARM64 emulator (win/arm64_emu.py), so the shaders a game compiles at run time
 # are made at build time instead of being captured on a device (upstream boots the game in the Mac host with DM_GLSLC_CAPTURE, dm/host/hle_glslc.c). The outputs are the same bytes:
 # the same compiler build, the same sources, the same options. A file is named as the host names a capture: <FNV-1a 64 of the output>.glslc

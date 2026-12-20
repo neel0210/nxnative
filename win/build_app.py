@@ -13,7 +13,7 @@ import concurrent.futures as cf, hashlib, json, os, plistlib, re, shutil, subpro
 from pathlib import Path
 WIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(WIN))
-import toolchain as tc
+import cores, toolchain as tc
 
 REPO = tc.REPO
 DM = REPO / 'dm'
@@ -87,17 +87,184 @@ def frameworks(sdk, files):
 
 
 # ---- compile + link ----
+def write_if_changed(path, data):
+    """Write data (str or bytes) only when it differs from what is there, keeping the
+    mtime of an unchanged generated file: a regenerated header or embed.S with the same
+    bytes must not recompile everything that includes it. Returns True when written."""
+    if isinstance(data, str): data = data.encode('utf-8')
+    path = Path(path)
+    try:
+        if path.read_bytes() == data: return False
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_bytes(data); os.replace(tmp, path)
+    return True
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''): h.update(chunk)
+    return h.hexdigest()
+
+
+_CLANG_INFO = {}
+def clang_info(clang):
+    """(version line, resource dir or None) for a clang, probed once per process: the
+    compile stamp, the compat_rt decision and the link cache key all need it, and each
+    probe is a process start on Windows."""
+    key = str(clang)
+    if key not in _CLANG_INFO:
+        r = subprocess.run([key, '--version'], capture_output=True, text=True)
+        version = (r.stdout.splitlines() or [''])[0]
+        r = subprocess.run([key, '-print-resource-dir'], capture_output=True, text=True)
+        res = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+        _CLANG_INFO[key] = (version, res)
+    return _CLANG_INFO[key]
+
+
+def parse_depfile(text):
+    """The dependencies of a compiler .d file. Robust to the Windows shapes: a drive
+    colon in the target (C:/.../x.o: deps) is not the separator, escaped spaces in paths
+    (C:/Program\\ Files/...) stay inside their token, and backslash-newline continuations
+    join. The separator is the first unescaped colon followed by whitespace."""
+    text = text.replace('\\\r\n', ' ').replace('\\\n', ' ')
+    m = re.search(r'(?<!\\):(?=[ \t]|$)', text)
+    body = text[m.end():] if m else text
+    deps, tok, i = [], '', 0
+    while i < len(body):
+        c = body[i]
+        if c == '\\' and i + 1 < len(body) and body[i + 1] in ' \\:#$':
+            tok += body[i + 1]; i += 2; continue
+        if c in ' \t\r\n':
+            if tok: deps.append(tok); tok = ''
+            i += 1; continue
+        tok += c; i += 1
+    if tok: deps.append(tok)
+    return deps
+
+
+_DEP_MTIME_NS = {}
+def _dep_mtime_ns(dep):
+    if dep not in _DEP_MTIME_NS:
+        try: _DEP_MTIME_NS[dep] = os.stat(dep).st_mtime_ns
+        except OSError: _DEP_MTIME_NS[dep] = float('inf')   # gone: rebuild, so the missing header is reported by the compiler
+    return _DEP_MTIME_NS[dep]
+
+
+def dep_newer(o, obj_mtime_ns=None, exclude=()):
+    """True when a header the object was built from (its .d file) is newer than the
+    object, at nanosecond resolution (a header rewritten inside the same second as the
+    object is still a change). Header mtimes are cached for the run: the same SDK/host
+    headers appear in nearly every .d file, and stat-ing each one per object made an
+    up-to-date rebuild check thousands of files. exclude names inputs checked by hash
+    instead (the source itself, which the depfile also lists, and .incbin files): a
+    touch with identical bytes must not fail here before the hash check runs."""
+    d = o.with_suffix('.d')
+    if not d.exists(): return True
+    mt = obj_mtime_ns if obj_mtime_ns is not None else o.stat().st_mtime_ns
+    skip = {os.path.normcase(os.path.abspath(str(p))) for p in exclude}
+    return any(_dep_mtime_ns(dep) > mt for dep in parse_depfile(d.read_text(errors='replace'))
+               if os.path.normcase(os.path.abspath(dep)) not in skip)
+
+
+_INCBIN = re.compile(r'\.incbin\s+"([^"]*)"')
+_INCBIN_CACHE = {}
+def incbin_deps(source):
+    """Files a .S source embeds with .incbin. The depfile does not name them (the
+    assembler, not the preprocessor, reads them), so without this a rewritten module
+    would leave a stale embed object linked into the app."""
+    source = Path(source)
+    if source.suffix not in ('.S', '.s'): return []
+    try: st = source.stat(); key = (str(source), st.st_size, st.st_mtime_ns)
+    except OSError: return []
+    if key not in _INCBIN_CACHE:
+        out = []
+        for raw in _INCBIN.findall(source.read_text(encoding='utf-8', errors='replace')):
+            p = Path(raw.replace('\\', '/'))
+            out.append(p if p.is_absolute() else (source.parent / p))
+        _INCBIN_CACHE[key] = list(dict.fromkeys(out))
+    return _INCBIN_CACHE[key]
+
+
+def _sidecar(o): return o.with_suffix('.src.json')
+
+
+def _read_sidecar(o):
+    try: return json.loads(_sidecar(o).read_text(encoding='utf-8'))
+    except (OSError, ValueError): return {}
+
+
+def _write_sidecar(o, source, incbins, hash_incbins, preserve=None):
+    """Record [size, mtime_ns, sha256] of the source and its .incbin inputs beside the
+    object, so a later touch with identical bytes is recognised instead of recompiled.
+    preserve maps an incbin path to a hash already known (a refresh after a touch);
+    hash_incbins False with nothing preserved records the hash as unknown, deferring a
+    read of what can be a very large embedded module until it actually changes."""
+    def entry(p, sha):
+        try: st = Path(p).stat()
+        except OSError: return None
+        return [st.st_size, st.st_mtime_ns, sha]
+    preserve = preserve or {}
+    data = {'src': entry(source, _sha256_file(source))}
+    data['incbin'] = {}
+    for p in incbins:
+        sha = preserve.get(str(p))
+        if sha is None and hash_incbins:
+            try: sha = _sha256_file(p)
+            except OSError: sha = None
+        e = entry(p, sha)
+        if e: data['incbin'][str(p)] = e
+    try: write_if_changed(_sidecar(o), json.dumps(data, sort_keys=True))
+    except OSError: pass   # a sidecar is an optimisation; losing it only costs a recompile
+
+
+def _input_fresh(path, obj_mtime_ns, record):
+    """One compile input against its sidecar record: fresh when no newer than the object
+    (a size change at an older mtime still counts as changed), or when newer but the
+    bytes hash to the recorded value (touched, not edited)."""
+    try: st = Path(path).stat()
+    except OSError: return False
+    if record and record[0] != st.st_size: return False
+    if st.st_mtime_ns <= obj_mtime_ns: return True
+    return bool(record and len(record) > 2 and record[2] and _sha256_file(path) == record[2])
+
+
+def _obj_fresh(source, o):
+    if not o.exists(): return False
+    omt = o.stat().st_mtime_ns
+    incbins = incbin_deps(source)
+    if dep_newer(o, omt, exclude=[source, *incbins]): return False
+    side = _read_sidecar(o)
+    recorded = side.get('incbin') or {}
+    if not _input_fresh(source, omt, side.get('src')): return False
+    if any(not _input_fresh(p, omt, recorded.get(str(p))) for p in incbins): return False
+    # Fresh. Establish or refresh the sidecar (a touch that hashed equal gets its new
+    # mtime recorded, so the next build does not hash again). A legacy object with no
+    # sidecar hashes its source now but defers incbin hashes: reading every embedded
+    # module on the first upgraded no-op build would be a surprise cost. A sidecar that
+    # already records the current mtimes is left alone, hash included.
+    def recorded_mtime(path, record):
+        try: return bool(record) and record[1] == Path(path).stat().st_mtime_ns
+        except OSError: return False
+    if side and recorded_mtime(source, side.get('src')) and all(recorded_mtime(p, recorded.get(str(p))) for p in incbins):
+        return True
+    preserve = {p: r[2] for p, r in recorded.items() if r and len(r) > 2 and r[2]}
+    _write_sidecar(o, source, incbins, hash_incbins=False, preserve=preserve)
+    return True
+
+
 def compile_all(clang, sdk, files, incs, obj_dir, extra_defs):
     target = f'arm64-apple-ios{tc.setting("ios_deployment", tc.IOS_DEPLOYMENT)}'
     # The object key covers the compiler and SDK identity, not only flags: a clang upgrade or an
     # SDK swapped in place at the same path must not link stale objects
-    r = subprocess.run([str(clang), '--version'], capture_output=True, text=True)
-    stamp = (r.stdout.splitlines() or [''])[0] + '\0' + '\0'.join(tc.sdk_settings(sdk))
+    stamp = clang_info(clang)[0] + '\0' + '\0'.join(tc.sdk_settings(sdk))
     common = ['-target', target, '-isysroot', str(sdk), '-Os', '-mcpu=apple-a18', '-w', '-fno-common', '-DNS_BLOCK_ASSERTIONS=1', *extra_defs] + [f'-I{i}' for i in incs]
     obj_dir.mkdir(parents=True, exist_ok=True)
     jobs, objs = [], []
     for f in files:
-        name = f.name
         if f == (HOST / 'main.c').resolve(): flags = common + ['-std=gnu11', '-Dmain=dm_main']   # the host's main, started by main.m (project.yml compilerFlags)
         elif f.suffix == '.c': flags = common + ['-std=gnu11']
         elif f.suffix == '.m': flags = common + ['-std=gnu11', '-fobjc-arc']
@@ -106,64 +273,124 @@ def compile_all(clang, sdk, files, incs, obj_dir, extra_defs):
         key = hashlib.sha256((str(f) + '\0' + '\0'.join(flags) + '\0' + stamp).encode()).hexdigest()[:12]
         o = obj_dir / f'{f.stem}-{key}.o'
         objs.append(o)
-        if o.exists() and o.stat().st_mtime >= f.stat().st_mtime and not dep_newer(o): continue
+        if _obj_fresh(f, o): continue
         jobs.append((f, o, flags))
-    t(f'compile: {len(jobs)} of {len(objs)} files (clang {target})')
+    workers = cores.cpu_jobs()
+    t(f'compile: {len(jobs)} of {len(objs)} files (clang {target}, {workers} job(s))')
     def one(j):
         f, o, flags = j
         d = o.with_suffix('.d')
         r = subprocess.run([str(clang), *flags, '-MMD', '-MF', str(d), '-c', str(f), '-o', str(o) + '.tmp'], capture_output=True, text=True)
-        if r.returncode == 0: os.replace(str(o) + '.tmp', o)
+        if r.returncode == 0:
+            os.replace(str(o) + '.tmp', o)
+            _write_sidecar(o, f, incbin_deps(f), hash_incbins=True)
         return f, r
     bad = []
-    with cf.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-        # as_completed, not map: progress counts finished files, so one slow first file does not hide the rest
-        for i, fut in enumerate(cf.as_completed([ex.submit(one, j) for j in jobs]), 1):
-            f, r = fut.result()
-            if r.returncode: bad.append((f, r.stderr))
-            if i % 50 == 0 or i == len(jobs): t(f'compile: {i}/{len(jobs)}')
+    if jobs:
+        with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+            # as_completed, not map: progress counts finished files, so one slow first file does not hide the rest
+            for i, fut in enumerate(cf.as_completed([ex.submit(one, j) for j in jobs]), 1):
+                f, r = fut.result()
+                if r.returncode: bad.append((f, r.stderr))
+                if i % 50 == 0 or i == len(jobs): t(f'compile: {i}/{len(jobs)}')
     if bad:
         for f, err in bad[:5]: print(f'---- {f}\n' + '\n'.join(l for l in err.splitlines() if 'error' in l)[:3000], file=sys.stderr)
         die(f'{len(bad)} file(s) did not compile')
     return objs
 
 
-_DEP_MTIME = {}
-def dep_newer(o):
-    """True when a header the object was built from (its .d file) is newer than the object.
-    Header mtimes are cached for the run: the same SDK/host headers appear in nearly every .d file,
-    and stat-ing each one per object made an up-to-date rebuild check thousands of files"""
-    d = o.with_suffix('.d')
-    if not d.exists(): return True
-    mt = o.stat().st_mtime
-    text = d.read_text(errors='replace').replace('\\\n', ' ')
-    for dep in re.split(r'(?<!\\)\s+', text.split(':', 1)[-1]):
-        dep = dep.replace('\\ ', ' ').strip()
-        if not dep: continue
-        if dep not in _DEP_MTIME:
-            try: _DEP_MTIME[dep] = os.path.getmtime(dep)
-            except OSError: _DEP_MTIME[dep] = float('inf')   # gone: rebuild, so the missing header is reported by the compiler
-        if _DEP_MTIME[dep] > mt: return True
-    return False
+def compat_rt(clang, sdk, obj_dir):
+    """The compat runtime object to link, or None when the toolchain ships its own.
+    LLVM for Windows ships no Darwin compiler-rt (libclang_rt.ios.a), which provides
+    __isPlatformVersionAtLeast for @available; win/ios/compat_rt.c stands in for it.
+    Compiled only when stale: a stamp beside the object covers the source bytes, the
+    target, the SDK and the clang version, so an unchanged rebuild starts no compiler.
+    One clang probe (clang_info) serves this, the compile stamp and the link key."""
+    version, res = clang_info(clang)
+    if res and list(res.glob('lib/darwin/libclang_rt.ios.a')): return None
+    obj_dir = Path(obj_dir); obj_dir.mkdir(parents=True, exist_ok=True)
+    rt, src = obj_dir / 'compat_rt.o', WIN / 'ios/compat_rt.c'
+    target = f'arm64-apple-ios{tc.IOS_DEPLOYMENT}'
+    stamp = hashlib.sha256(json.dumps([version, target, tc.sdk_settings(sdk), str(sdk), _sha256_file(src)]).encode()).hexdigest()
+    stamp_file = rt.with_suffix('.stamp')
+    if rt.exists() and stamp_file.exists() and stamp_file.read_text(encoding='utf-8') == stamp: return rt
+    r = subprocess.run([str(clang), '-target', target, '-isysroot', str(sdk), '-Os', '-c', str(src), '-o', str(rt) + '.tmp'], capture_output=True, text=True)
+    if r.returncode: print(r.stderr, file=sys.stderr); die('compat_rt.c')
+    os.replace(str(rt) + '.tmp', rt)
+    write_if_changed(stamp_file, stamp)
+    return rt
 
 
-def link(clang, sdk, objs, fws, embed_flags, out):
+def _obj_entry(o):
+    if isinstance(o, (list, tuple)): return [str(o[0]), int(o[1]), int(o[2])]
+    st = Path(o).stat()
+    return [Path(o).name, st.st_size, st.st_mtime_ns]
+
+
+def link_key(objs, flags, frameworks, target, sdk_stamp, clang_version, ents, bundle_id, rt_hash):
+    """Identity of a linked-and-signed executable: every object by name, size and
+    mtime_ns, the link flags, the frameworks, the target, the SDK stamp, the clang
+    version, the entitlements asked for, the bundle ID they are signed under, and the
+    compat runtime's hash. Anything that could change the bytes changes the key."""
+    payload = {'objs': [_obj_entry(o) for o in objs], 'flags': list(flags), 'frameworks': list(frameworks),
+               'target': target, 'sdk': list(sdk_stamp) if isinstance(sdk_stamp, (list, tuple)) else sdk_stamp,
+               'clang': clang_version, 'entitlements': ents, 'bundle_id': bundle_id, 'compat_rt': rt_hash}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+_LINK_CACHE_NAME = re.compile(r'DmIOS-[0-9a-f]{64}$')
+def _prune_link_cache(cache_dir, keep):
+    """Drop older cached executables: each embeds the rewritten modules, so keeping a
+    history would hold gigabytes per stale key. Only this build's own keyed names go."""
+    for p in Path(cache_dir).glob('DmIOS-*'):
+        if p.name != keep.name and _LINK_CACHE_NAME.fullmatch(p.name):
+            try: p.unlink()
+            except OSError: pass
+
+
+def link(clang, sdk, objs, fws, embed_flags, out, rt=None, cache_dir=None, bundle_id='', ents=None, sdk_stamp=None, clang_version=None):
+    """Link (and, when ents is a dict, ad-hoc sign with those entitlements) into out.
+    With cache_dir, the finished executable is cached there under its link_key name
+    (DmIOS-<key> in the build's base folder): a hit hard-links it into place (copying
+    where links fail) and neither links nor signs again -- signing happens before the
+    store, never on a cached inode, so a hit cannot mutate the cache entry it shares
+    an inode with. Returns {'hit', 'key', 'sig', 'cached'}."""
     target = f'arm64-apple-ios{tc.setting("ios_deployment", tc.IOS_DEPLOYMENT)}'
-    args = [str(clang), '-target', target, '-isysroot', str(sdk), '-fuse-ld=lld', '-fobjc-arc', *(['-Wl,-adhoc_codesign'] if os.environ.get('NXW_ENTITLEMENTS', '1') != '0' else []), '-o', str(out), *map(str, objs),
-            '-Wl,-rpath,@executable_path/Frameworks', '-lobjc', '-lz', *[x for f in fws for x in ('-framework', f)], *embed_flags]
-    rt = compat_rt_needed(clang)
+    head = ['-fuse-ld=lld', '-fobjc-arc'] + (['-Wl,-adhoc_codesign'] if ents is not None else [])
+    tail = ['-Wl,-rpath,@executable_path/Frameworks', '-lobjc', '-lz', *[x for f in fws for x in ('-framework', f)], *embed_flags]
+    cached, key = None, None
+    if cache_dir is not None:
+        cache_dir = Path(cache_dir); cache_dir.mkdir(parents=True, exist_ok=True)
+        key = link_key(objs, head + tail, fws, target,
+                       sdk_stamp if sdk_stamp is not None else (*tc.sdk_settings(sdk), str(sdk)),
+                       clang_version if clang_version is not None else clang_info(clang)[0],
+                       ents, bundle_id, _sha256_file(rt) if rt else '')
+        cached = cache_dir / f'DmIOS-{key}'
+        if cached.is_file() and cached.stat().st_size > 0:
+            out = Path(out); out.parent.mkdir(parents=True, exist_ok=True)
+            if out.exists(): out.unlink()
+            try: os.link(cached, out)
+            except OSError: shutil.copy2(cached, out)
+            _prune_link_cache(cache_dir, cached)
+            t(f'link: reusing the cached executable ({len(objs)} objects, {len(fws)} frameworks, key {key[:12]})')
+            return {'hit': True, 'key': key, 'sig': None, 'cached': cached}
+    args = [str(clang), '-target', target, '-isysroot', str(sdk), *head, '-o', str(out), *map(str, objs), *tail]
     if rt: args.append(str(rt))
     t(f'link: {len(objs)} objects, {len(fws)} frameworks (ld64.lld)')
     r = subprocess.run(args, capture_output=True, text=True)
     if r.returncode: print(r.stderr[-6000:], file=sys.stderr); die('link failed')
-
-
-def compat_rt_needed(clang):
-    """LLVM for Windows ships no Darwin compiler-rt (libclang_rt.ios.a), which provides __isPlatformVersionAtLeast for @available; win/ios/compat_rt.c stands in for it"""
-    r = subprocess.run([str(clang), '-print-resource-dir'], capture_output=True, text=True)
-    res = Path(r.stdout.strip()) if r.returncode == 0 else None
-    if res and list(res.glob('lib/darwin/libclang_rt.ios.a')): return None
-    return WIN / 'build' / 'compat_rt.o'
+    sig = None
+    if ents is not None:
+        import macho_sign
+        sig = macho_sign.sign(str(out), bundle_id, ents)
+    if cached is not None:
+        try: os.link(out, cached)
+        except FileExistsError: pass
+        except OSError:
+            tmp = cached.with_name(cached.name + '.tmp')
+            shutil.copy2(out, tmp); os.replace(tmp, cached)
+        _prune_link_cache(cache_dir, cached)
+    return {'hit': False, 'key': key, 'sig': sig, 'cached': cached}
 
 
 # ---- bundle ----
@@ -240,7 +467,7 @@ def split_data(data, parts, stamp, name, skip_suffix=()):
     if (data / 'nxw_data.tsv').is_file() and (data / 'nxw_data.tsv').read_text(encoding='utf-8') == sig:
         t(f'split build: reusing the data folder {data} ({count:,} files, {size / 2**30:.2f} GB, the same build)')
         return count, size
-    t(f'split build: game files and shader libraries go to {data} ({count:,} files, hard links on {min(32, (os.cpu_count() or 4) * 2)} threads)')
+    t(f'split build: game files and shader libraries go to {data} ({count:,} files, hard links on {cores.io_jobs()} threads)')
     tmp = data.with_name(data.name + '.partial')
     if tmp.exists(): shutil.rmtree(tmp)
     for d in sorted({str(Path(r).parent) for _, r, _, _ in todo}): (tmp / d).mkdir(parents=True, exist_ok=True)
@@ -248,7 +475,7 @@ def split_data(data, parts, stamp, name, skip_suffix=()):
         f, r = item[0], item[1]; dst = tmp / r
         try: os.link(f, dst)
         except OSError: shutil.copy2(f, dst)
-    with cf.ThreadPoolExecutor(min(32, (os.cpu_count() or 4) * 2)) as ex: list(ex.map(one, todo, chunksize=256))
+    with cf.ThreadPoolExecutor(cores.io_jobs()) as ex: list(ex.map(one, todo, chunksize=256))
     (tmp / 'nxw_data.tsv').write_text(sig, encoding='utf-8')
     (tmp / 'README.txt').write_text(
         f'{name}: game data for the split IPA\n\n'
@@ -264,6 +491,7 @@ def split_data(data, parts, stamp, name, skip_suffix=()):
 
 
 def main():
+    cores.set_build_priority()   # below-normal on Windows (NXW_PRIORITY=normal opts out); the compilers below inherit it
     if len(sys.argv) > 1 and sys.argv[1] == '--prepare-xcode': die('--prepare-xcode makes an Xcode project: it needs a Mac (this Windows build packs the IPA directly)')
     env = os.environ
     game = env.get('GAME') or die('GAME is not set')
@@ -345,14 +573,20 @@ def main():
 
     base = w / 'build/ios/win'
     gen, app = base / 'Gen', base / 'Payload/DmIOS.app'
-    if gen.exists(): shutil.rmtree(gen)
+    # Gen/ is kept, not wiped: its header and embed.S are rewritten through
+    # write_if_changed, so an unchanged profile or module set keeps their mtimes and
+    # the objects built from them stay fresh. The app folder is still remade whole.
     if app.exists(): shutil.rmtree(app)
-    (gen / 'profile').mkdir(parents=True); app.mkdir(parents=True)
+    (gen / 'profile').mkdir(parents=True, exist_ok=True); app.mkdir(parents=True)
     t('generate Gen/ (profile header, embedded modules, tables)')
-    py(DM / 'games/game.py', 'header', game, gen / 'profile/game_profile.h')
-    flags = py(IOS / 'tools/gen_embed.py', patched, gen / 'embed.S', *mods)
-    es = gen / 'embed.S'
-    es.write_text(re.sub(r'\.incbin "([^"]*)"', lambda m: '.incbin "' + m.group(1).replace('\\', '/') + '"', es.read_text(encoding='utf-8')), encoding='utf-8')   # assembler strings take \ as an escape
+    hdr_tmp = gen / 'profile/.game_profile.h.tmp'
+    py(DM / 'games/game.py', 'header', game, hdr_tmp)
+    write_if_changed(gen / 'profile/game_profile.h', hdr_tmp.read_bytes()); hdr_tmp.unlink()
+    es, es_tmp = gen / 'embed.S', gen / '.embed.S.tmp'
+    flags = py(IOS / 'tools/gen_embed.py', patched, es_tmp, *mods)
+    # assembler strings take \ as an escape, so incbin paths go in with forward slashes
+    write_if_changed(es, re.sub(r'\.incbin "([^"]*)"', lambda m: '.incbin "' + m.group(1).replace('\\', '/') + '"', es_tmp.read_text(encoding='utf-8')))
+    es_tmp.unlink()
 
     dmres = app / 'dm'; dmres.mkdir()
     for pat in ('*.fixups.tsv', '*.gates.tsv', '*.cuts.tsv', '*.obs.tsv'):
@@ -389,22 +623,17 @@ def main():
     files, incs = host_sources(gen / 'profile')
     files += [p.resolve() for p in sorted((IOS / 'Sources').glob('*.m'))] + [(WIN / 'ios/Launcher.m').resolve(), (WIN / 'ios/DataHelp.m').resolve(), (WIN / 'ios/nxw_unzip.c').resolve(), es.resolve()]
     fws = frameworks(sdk, files)
-    rt = compat_rt_needed(clang)
-    if rt:
-        rt.parent.mkdir(parents=True, exist_ok=True)
-        r = subprocess.run([str(clang), '-target', f'arm64-apple-ios{tc.IOS_DEPLOYMENT}', '-isysroot', str(sdk), '-Os', '-c', str(WIN / 'ios/compat_rt.c'), '-o', str(rt)], capture_output=True, text=True)
-        if r.returncode: print(r.stderr, file=sys.stderr); die('compat_rt.c')
+    rt = compat_rt(clang, sdk, base / 'obj')
     objs = compile_all(clang, sdk, files, incs, base / 'obj', [])
-    link(clang, sdk, objs, fws, flags.split(), app / 'DmIOS')
-    # The entitlements the app asks for, in an ad-hoc signature of its own (win/macho_sign.py): the player's signing tool keeps those its Apple ID allows. Increased Memory Limit
-    # is free to enable on an App ID (SideInstaller does it), but SideStore installs only what the executable asks for: unsigned, it asked for nothing
-    # On by default (NXW_ENTITLEMENTS=0 / --no-entitlements leaves the executable unsigned). Checked against rcodesign's own ad-hoc signature; SideStore with Increased Memory Limit
-    # enabled for the App ID (SideInstaller) installs it On, and a signing tool that may not grant it drops it: the app opens either way
-    if env.get('NXW_ENTITLEMENTS', '1') != '0':
-      import macho_sign
-      ents = {'com.apple.developer.kernel.increased-memory-limit': True}
-      t(f'entitlements asked for: {", ".join(ents)} (' + str(macho_sign.sign(str(app / 'DmIOS'), bundle_id, ents)) + '-byte ad-hoc signature)')
-
+    ents = {'com.apple.developer.kernel.increased-memory-limit': True} if env.get('NXW_ENTITLEMENTS', '1') != '0' else None
+    linked = link(clang, sdk, objs, fws, flags.split(), app / 'DmIOS', rt=rt, cache_dir=base, bundle_id=bundle_id, ents=ents,
+                  sdk_stamp=(sdk_ver, sdk_build, str(sdk)))
+    # The entitlements the app asks for, in an ad-hoc signature of its own (win/macho_sign.py, applied inside link() before the
+    # executable is cached): the player's signing tool keeps those its Apple ID allows. Increased Memory Limit is enabled on an
+    # App ID through SideInstaller, but SideStore installs only what the executable asks for: unsigned, it asked for nothing.
+    # On by default (NXW_ENTITLEMENTS=0 / --no-entitlements leaves the executable unsigned)
+    if ents is not None:
+        t(f'entitlements asked for: {", ".join(ents)} (' + (f'cached signature, key {linked["key"][:12]}' if linked['hit'] else f'{linked["sig"]}-byte ad-hoc signature') + ')')
     icon = Path(env.get('DM_ICON') or romfs.parent / 'icon.jpg')
     icons = icon.exists() and make_icons(icon, app)
     if not icon.exists(): t(f'no app icon ({icon} not found): the home-screen icon stays blank')

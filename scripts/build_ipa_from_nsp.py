@@ -2594,14 +2594,16 @@ def glslc_wanted(g):   # the capture files the profile's shader map was built fr
     return set(re.findall(r'/glslc_capture/([0-9a-f]{16}\.glslc)#', t)) or None
 
 
-def glslc_done(d):   # capture files written whole: a GLSLC output (magic 0x19866891) holds its own length at +0x44
+def glslc_done(d):   # capture files written whole: a GLSLC output (magic 0x19866891) holds its own length at +0x44; header only, the bodies can be megabytes apiece
     out = set()
     try: names = [n for n in os.listdir(d) if n.endswith('.glslc')]
     except OSError: return out
     for n in names:
-        try: b = (d / n).read_bytes()
+        try:
+            with open(d / n, 'rb') as f:
+                size = os.fstat(f.fileno()).st_size; head = f.read(0x48)
         except OSError: continue
-        if len(b) >= 0x48 and b[:4] == b'\x91\x68\x86\x19' and struct.unpack_from('<I', b, 0x44)[0] == len(b): out.add(n)
+        if size >= 0x48 and len(head) >= 0x48 and head[:4] == b'\x91\x68\x86\x19' and struct.unpack_from('<I', head, 0x44)[0] == size: out.add(n)
     return out
 
 

@@ -39,7 +39,7 @@ def blob(magic, body): return struct.pack('>II', magic, 8 + len(body)) + body
 
 
 def sign(path, ident, ents):
-    b = bytearray(open(path, 'rb').read())
+    with open(path, 'rb') as f: b = bytearray(f.read())
     magic, cpu, sub, ftype, ncmds, sizeofcmds, flags, _ = struct.unpack_from('<IiiIIIII', b, 0)
     if magic != 0xfeedfacf: sys.exit(f'{path}: not a 64-bit Mach-O')
     o, sig_lc, linkedit, text = 32, None, None, None
@@ -71,7 +71,7 @@ def sign(path, ident, ents):
         off = 12 + 8 * len(items); index = b''; body = b''
         for slot, bl in items: index += struct.pack('>II', slot, off + len(body)); body += bl
         return struct.pack('>III', CSMAGIC_EMBEDDED_SIGNATURE, 12 + len(index) + len(body), len(items)) + index + body
-    total = len(superblob(b'\0' * cd_len))
+    total = 12 + 8 * 4 + cd_len + len(reqs) + len(ent) + len(entd)   # superblob: header, 4 index entries, then the blobs
     size = (total + 15) & ~15
     struct.pack_into('<I', b, sig_lc + 12, size)
     le_fo = struct.unpack_from('<Q', b, linkedit + 40)[0]
@@ -83,7 +83,9 @@ def sign(path, ident, ents):
     del b[dataoff:]
     special = {CSSLOT_REQUIREMENTS: reqs, CSSLOT_ENTITLEMENTS: ent, CSSLOT_DER: entd}
     slots = b''.join(hashlib.sha256(special[i]).digest() if i in special else b'\0' * 32 for i in range(nslots, 0, -1))
-    hashes = b''.join(hashlib.sha256(bytes(b[i << PAGE:min((i + 1) << PAGE, code_limit)])).digest() for i in range(npages))
+    view = memoryview(b)   # hash pages in place: copying each 4 KB page out of a large executable is pure allocation churn
+    hashes = b''.join(hashlib.sha256(view[i << PAGE:min((i + 1) << PAGE, code_limit)]).digest() for i in range(npages))
+    view.release()   # the bytearray grows below, which an exported view would refuse
     cd = struct.pack('>IIIIIIIIIBBBBIIIIQQQQ',
                      CSMAGIC_CODEDIRECTORY, cd_len, 0x20400, 0x2,          # magic, length, version, flags (adhoc)
                      hash_off, hdr, nslots, npages, code_limit,            # hashOffset, identOffset, nSpecialSlots, nCodeSlots, codeLimit
@@ -94,12 +96,12 @@ def sign(path, ident, ents):
     cd += ident_b + slots + hashes
     sb = superblob(cd)
     b += sb + b'\0' * (size - len(sb))
-    open(path, 'wb').write(bytes(b))
+    with open(path, 'wb') as f: f.write(b)   # the bytearray as it stands, no second copy of the executable
     return len(sb)
 
 
 if __name__ == '__main__':
     exe, ident, ents_path = sys.argv[1:4]
-    ents = plistlib.loads(open(ents_path, 'rb').read())
+    with open(ents_path, 'rb') as f: ents = plistlib.loads(f.read())
     n = sign(exe, ident, ents)
     print(f'signed {exe}: ad-hoc, {len(ents)} entitlements, signature {n} bytes')

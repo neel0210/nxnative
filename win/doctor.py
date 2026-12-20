@@ -4,7 +4,7 @@
 import concurrent.futures as cf, importlib, importlib.util, json, os, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import toolchain as tc
+import cores, toolchain as tc
 
 
 def run(cmd):
@@ -20,13 +20,19 @@ def checks():
     if tc.WINDOWS: add('Windows', True, sys.platform)
     else: add('Linux with Wine (runs the Windows Metal compiler)', tc.wine(), tc.wine() or 'wine not found', 'install wine (apt install wine64), or set "wine" in win/toolchain.json')
     add('Python 3.12+', sys.version_info >= (3, 12), sys.version.split()[0], 'https://www.python.org/downloads/')
-    for m, pip in (('lz4.block', 'lz4'), ('capstone', 'capstone>=5,<6'), ('fontTools', 'fonttools'), ('zbic', 'zbic'), ('PIL', 'pillow')):
+    # unicorn runs the emulated ARM64 decoder (win/oodle_emu.py): only games whose shaders
+    # need the game's own Oodle / LZ5 decoder use it, so it is reported, not required --
+    # a build that never decodes must not fail this check for its absence. Pillow likewise
+    # only scales the app icon
+    for m, pip in (('lz4.block', 'lz4'), ('capstone', 'capstone>=5,<6'), ('fontTools', 'fonttools'), ('zbic', 'zbic'), ('unicorn', 'unicorn'), ('PIL', 'pillow')):
         try:
             mod = importlib.import_module(m); ok = True
             detail = getattr(mod, '__version__', '')
             if m == 'capstone' and mod.cs_version()[0] != 5: ok = False; detail += ' (the rewriter needs Capstone 5.x)'
+            if m == 'unicorn': detail = (detail + ' (emulated Oodle / LZ5 decoder, win/oodle_emu.py)').strip()
         except ImportError: ok, detail = False, ''
-        add(f'python module {m}', ok, detail, f'python -m pip install {pip}', required=m != 'PIL')
+        add(f'python module {m}', ok, detail, f'python -m pip install {pip}', required=m not in ('PIL', 'unicorn'))
+    add('build parallelism', True, cores.describe(), required=False)
     zs = any(_spec_ok(m) for m in ('compression.zstd', 'backports.zstd'))
     add('python zstd (compression.zstd / backports.zstd)', zs, '', 'python -m pip install backports.zstd (Python before 3.14)')
 
@@ -36,7 +42,7 @@ def checks():
     metal = {sdkname: tc.metal_tool(sdkname, 'metal') for sdkname in ('iphoneos', 'macosx')}
     probes = {'dotnet': [dn, '--list-sdks'] if dn else None, 'clang': [clang, '--version'] if clang else None,
               **{sdkname: (tc.cmd(m) + ['--version'] if m else None) for sdkname, m in metal.items()}}
-    with cf.ThreadPoolExecutor(max_workers=len(probes)) as ex:
+    with cf.ThreadPoolExecutor(max_workers=max(1, min(len(probes), cores.io_jobs()))) as ex:   # bounded by the I/O policy, not one thread per probe on a small machine
         probed = {k: (ex.submit(run, cmd) if cmd else None) for k, cmd in probes.items()}
         probed = {k: (f.result() if f else (1, '')) for k, f in probed.items()}
     rc, txt = probed['dotnet'] if dn else (1, 'dotnet not found')

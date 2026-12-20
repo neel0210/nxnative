@@ -6,8 +6,9 @@ import sys, tempfile
 from pathlib import Path
 WIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(WIN))
-import toolchain as tc, build_app as ba
+import cores, toolchain as tc, build_app as ba
 
+cores.set_build_priority()   # below-normal on Windows (NXW_PRIORITY=normal opts out)
 game = sys.argv[1] if len(sys.argv) > 1 else '010015100B514000'
 work = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(tempfile.gettempdir()) / 'nxw_compile_check'
 sdk = tc.ios_sdk() or ba.die('no iPhoneOS SDK'); clang = tc.llvm_tool('clang') or ba.die('no clang')

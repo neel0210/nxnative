@@ -9,7 +9,8 @@ import os, re, struct, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / 'dm/tools'))
+sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE.parent / 'dm/tools'))
+import cores
 NSO_HEADER = 0x100   # IPS offsets count the NSO header (Atmosphere's convention)
 
 
@@ -76,14 +77,70 @@ def parse_pchtxt(text):
     return groups
 
 
+class ModuleImage:
+    """One module as cuts_for sees it: (name, image, text end). The build ID and text end
+    come from the header alone; the image itself (a full decompress of every segment)
+    loads on first access, so modules no patch names are never decompressed. Indexing
+    [0] or [2] stays lazy; [1] and unpacking load."""
+    __slots__ = ('name', 'path', 'text_end', '_img')
+
+    def __init__(self, name, path, text_end, img=None):
+        self.name, self.path, self.text_end, self._img = name, Path(path), text_end, img
+
+    @property
+    def img(self):
+        if self._img is None:
+            import nso
+            self._img = bytes(nso.read(str(self.path)).image)
+        return self._img
+
+    def __getitem__(self, i):
+        if i in (0, -3): return self.name
+        if i in (2, -1): return self.text_end
+        if i in (1, -2): return self.img
+        raise IndexError(i)
+
+    def __iter__(self):
+        yield self.name; yield self.img; yield self.text_end
+
+    def __len__(self):
+        return 3
+
+
+def _module_header(p):
+    """(build ID hex, text end) from the first 256 bytes of an NSO or NRO, or None when
+    the header does not parse. NSO: build ID at +0x40, text segment (file offset, memory
+    offset, size) at +0x10. NRO: magic at +0x10, build ID at +0x40, text (offset, size)
+    at +0x20. Both match dm/tools/nso.py, the loader the lazy image goes through."""
+    try:
+        with open(p, 'rb') as f: head = f.read(0x100)
+    except OSError:
+        return None
+    if len(head) >= 0x60 and head[:4] == b'NSO0':
+        _fo, mo, sz = struct.unpack_from('<III', head, 0x10)
+        return head[0x40:0x50].hex(), mo + sz
+    if len(head) >= 0x60 and head[0x10:0x14] == b'NRO0':
+        off, sz = struct.unpack_from('<II', head, 0x20)
+        return head[0x40:0x50].hex(), off + sz
+    return None
+
+
 def module_images(exe_dir, names):
-    import nso2elf
+    """{build ID: ModuleImage} for the modules present, headers only. A module whose
+    header does not parse is loaded whole at once, so a damaged module still fails here
+    with the loader's own error instead of silently matching no patch."""
     out = {}
     for n in names:
         p = Path(exe_dir) / n
-        if p.is_file():
-            img, segs, bss, bid = nso2elf.load(str(p))
-            out[bid.hex()[:32]] = (n, img, segs[0][0] + segs[0][1])
+        if not p.is_file():
+            continue
+        hdr = _module_header(p)
+        if hdr is None:
+            import nso
+            m = nso.read(str(p))
+            out[m.build_id.hex()[:32]] = ModuleImage(n, p, m.segments[0][0] + m.segments[0][1], bytes(m.image))
+        else:
+            out[hdr[0]] = ModuleImage(n, p, hdr[1])
     return out
 
 
@@ -158,7 +215,7 @@ def overlay_romfs(romfs, mod_dirs, dest, log=print):
         src, rel = item[0], item[1]
         try: os.link(src, tmp / rel)
         except OSError: shutil.copy2(src, tmp / rel)
-    with cf.ThreadPoolExecutor(min(32, (os.cpu_count() or 4) * 2)) as ex: list(ex.map(one, files.values(), chunksize=256))
+    with cf.ThreadPoolExecutor(cores.io_jobs()) as ex: list(ex.map(one, files.values(), chunksize=256))
     if dest.exists(): shutil.rmtree(dest)
     os.replace(tmp, dest)
     stamp.write_text(sig, encoding='utf-8')

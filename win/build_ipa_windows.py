@@ -48,15 +48,20 @@ def main():
             if not hasattr(signal, name): setattr(signal, name, signal.SIGTERM)
         os.environ.setdefault('DMSH_PROCS', '0')
         os.environ.setdefault('DM_REWRITE_J', '1')
+        # A preset above those values (a shell profile carried over from a Mac, say) would
+        # crash inside the fork pools instead of being refused here: clamp and say so
+        sys.path.insert(0, str(WIN)); import cores as _cores
+        _cores.clamp_fork_pools(os.environ, lambda m: print(m, file=sys.stderr))
         sys.path.insert(0, str(WIN))
         import proc_group_win
         sys.modules['proc_group'] = proc_group_win
     # every Python the pipeline starts loads the shim; this one too
     os.environ['PYTHONPATH'] = os.pathsep.join([str(SHIM)] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p])
     os.environ.setdefault('PYTHONUTF8', '1')   # the pipeline reads and writes UTF-8 text without naming the encoding
-    # J: dmsh_build.py's workers (upstream 8). On Windows each shader compile is mostly metal.exe
-    # starting up, so twice the cores keep the CPU busy; capped so a many-core, low-RAM PC does
-    # not spawn itself into the pagefile (each worker holds a shader package in memory)
+    # J: dmsh_build.py's workers. The build policy (win/cores.py): all cores minus one,
+    # halved on battery, NXW_CORES overrides; capped at about one worker per GiB of RAM so
+    # a many-core, low-RAM PC does not spawn itself into the pagefile (each worker holds a
+    # shader package in memory). A preset J still wins
     _ram_gb = 0
     try:
         if os.name == 'nt':
@@ -66,7 +71,9 @@ def main():
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(_m)): _ram_gb = _m.ull0 // 2**30
         else: _ram_gb = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // 2**30
     except Exception: pass
-    os.environ.setdefault('J', str(max(8, min(2 * (os.cpu_count() or 4), _ram_gb or 32))))
+    sys.path.insert(0, str(WIN)); import cores
+    cores.set_build_priority()   # below-normal on Windows (NXW_PRIORITY=normal opts out); child compilers and linkers inherit it
+    os.environ.setdefault('J', str(cores.ram_capped_jobs(_ram_gb)))
     # The Windows Metal compiler (32023.850 in the verified toolchain) is below upstream's
     # minimum (32023.920, Xcode 27) and the lock's spirv-cross fingerprint is a Mach-O's: both
     # would stop every NVN build. Proceed with own_compilers' untested-compiler note instead,

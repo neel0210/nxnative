@@ -6,7 +6,7 @@
 # The decoder is found as the host finds it: main's LZ5_decompress_safe export (DRAGON QUEST XI S), else the one function that takes the address of the string "OodleLZ_Decompress"
 # (Octopath Traveler 0, Pokémon Legends: Z-A), else Oodle's streaming decoder between the two functions that reference "oodlelzcompressors.cpp" (Bayonetta 3).
 # Usage (as the host): oodle_emu.py <rewritten modules folder> — the original modules are read from the extraction beside it (<work>/extract/<version>/ExeFS), or NXW_EXEFS
-import os, struct, sys
+import bisect, os, struct, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arm64_emu as E
@@ -46,29 +46,32 @@ def eh_table(m):
     return sorted(starts)
 
 def func_start(starts, off):
-    best = 0
-    for s in starts:
-        if s <= off: best = s
-        else: break
-    return best
+    i = bisect.bisect_right(starts, off)
+    return starts[i - 1] if i else 0
 
 def func_next(starts, off, text_end):
-    for s in starts:
-        if s > off: return s
-    return text_end
+    i = bisect.bisect_right(starts, off)
+    return starts[i] if i < len(starts) else text_end
 
-def str_fns(m, starts, needle, whole):
-    b = m.img; ro, re_ = m.ro_off, m.data_off; nb = needle.encode()
-    strs, p = [], ro
-    while len(strs) < 16:
-        p = b.find(nb, p, re_)
-        if p < 0: break
-        s = p
-        while s > ro and b[s - 1]: s -= 1
-        if not whole or (s == p and b[p + len(nb)] == 0): strs.append(s)
-        p += len(nb)
-    if not strs: return []
-    want, fns = set(strs), []
+def str_fns_multi(m, starts, specs):
+    """[sorted function starts referencing each needle] for specs [(needle, whole)], in
+    one pass over the text: the ADRP+ADD scan is the expensive part (every word of main),
+    and the decoder hunt needs up to three needles, so they share the pass instead of
+    rescanning the whole module per needle."""
+    b = m.img; ro, re_ = m.ro_off, m.data_off
+    want = {}   # string address -> [spec indexes that want it]
+    for idx, (needle, whole) in enumerate(specs):
+        nb = needle.encode(); strs, p = [], ro
+        while len(strs) < 16:
+            p = b.find(nb, p, re_)
+            if p < 0: break
+            s = p
+            while s > ro and b[s - 1]: s -= 1
+            if not whole or (s == p and b[p + len(nb)] == 0): strs.append(s)
+            p += len(nb)
+        for s in strs: want.setdefault(s, []).append(idx)
+    fns = [[] for _ in specs]
+    if not want: return fns
     te = m.text_end
     words = memoryview(b)[:te - te % 4].cast('I')
     for i in range(len(words)):
@@ -81,11 +84,16 @@ def str_fns(m, starts, needle, whole):
             if i + k >= len(words): break
             w2 = words[i + k]
             if (w2 & 0xFF800000) != 0x91000000 or ((w2 >> 5) & 31) != (w & 31): continue
-            if page + ((w2 >> 10) & 0xFFF) in want:
+            hit = want.get(page + ((w2 >> 10) & 0xFFF))
+            if hit:
                 f = func_start(starts, (i + k) * 4)
-                if f not in fns: fns.append(f)
+                for idx in hit:
+                    if f not in fns[idx]: fns[idx].append(f)
             break
-    return sorted(fns)
+    return [sorted(f) for f in fns]
+
+def str_fns(m, starts, needle, whole):
+    return str_fns_multi(m, starts, [(needle, whole)])[0]
 
 
 class Decoder:
@@ -101,12 +109,11 @@ class Decoder:
                     if name in mod.exports: self.redirect(mod.base + mod.exports[name], name)
         else:
             starts = eh_table(main)
-            fns = str_fns(main, starts, 'OodleLZ_Decompress', True)
+            fns, src, leg = str_fns_multi(main, starts, [('OodleLZ_Decompress', True), ('oodlelzcompressors.cpp', False),
+                                                         ('OODLE ERROR : OodleLZ_Decompress: asked to decode Legacy compressor', False)])
             if len(fns) > 1: die(f'oodle_emu: {len(fns)} functions reference "OodleLZ_Decompress" in main (expected exactly 1)')
             if fns: self.kind, self.off = 'OodleLZ_Decompress', fns[0]
             else:
-                src = str_fns(main, starts, 'oodlelzcompressors.cpp', False)
-                leg = str_fns(main, starts, 'OODLE ERROR : OodleLZ_Decompress: asked to decode Legacy compressor', False)
                 if len(src) != 2 or len(leg) != 1 or leg[0] != src[0]:
                     die(f'oodle_emu: main has no "OodleLZ_Decompress" name and no streaming decoder to find ({len(src)} functions reference oodlelzcompressors.cpp, {len(leg)} the legacy message)')
                 create = func_next(starts, src[0], main.text_end); destroy = func_next(starts, create, main.text_end)
