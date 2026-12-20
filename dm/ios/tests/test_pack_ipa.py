@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -18,6 +19,7 @@ REPO = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location('pack_ipa', REPO / 'dm/ios/tools/pack_ipa.py')
 pack = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pack)
+REAL_CLONE = pack.clone
 spec = importlib.util.spec_from_file_location('build_ipa_from_nsp', REPO / 'scripts/build_ipa_from_nsp.py')
 nsp = importlib.util.module_from_spec(spec); spec.loader.exec_module(nsp)
 
@@ -37,15 +39,29 @@ class PackIpa(unittest.TestCase):
         (self.rom / 'gone.dat').write_bytes(b'abc' * 2000)
         self.maps = [f'Payload/DmIOS.app/romfs={self.rom}', f'Payload/DmIOS.app={self.app}']
         self.out = self.tmp / 'a.ipa'
+        self.fs_types = {}   # source root -> file system name; APFS (trusted) unless a test says otherwise, so reuse runs on any host
+        self.clone_available = True   # macOS clone availability, simulated; a test turns it off for the Windows shape
+        self.clone_impl = None
+
+    def clone_bytes(self, old, dst):   # a real clone on macOS; elsewhere a copy of the checked inode's bytes, which is what a clone would hold
+        if sys.platform == 'darwin': return REAL_CLONE(old, dst)
+        with open(dst, 'wb') as f:
+            at = 0
+            while b := pack.read_at(old, 1 << 20, at): f.write(b); at += len(b)
+        return True
 
     def run_pack(self, out=None, *opts, big=pack.BIG):
         out = out or self.out
         self.kept = self.reused = 0
-        replace, clone, kept, reuse = os.replace, pack.clone, pack.Zip.kept, pack.Zip.reuse
+        self.fs_calls = []
+        replace, kept, reuse = os.replace, pack.Zip.kept, pack.Zip.reuse
+        def fs_type(root):
+            self.fs_calls.append(root)
+            return self.fs_types.get(root, b'apfs')
         def cloned(old, dst):
             self.assertEqual(str(dst), str(out) + '.clone')
             self.assertFalse(Path(str(out) + '.partial').exists())
-            result = clone(old, dst)
+            result = (self.clone_impl or self.clone_bytes)(old, dst)
             self.assertFalse(Path(str(out) + '.partial').exists())
             return result
         def publish(src, dst):
@@ -62,6 +78,7 @@ class PackIpa(unittest.TestCase):
             self.reused += 1
             return reuse(z, *args)
         with patch.object(sys, 'argv', ['pack_ipa', str(out), *opts, *self.maps]), patch.object(pack, 'BIG', big), patch.object(pack, 'CHUNK', 4096), \
+                patch.object(pack, 'fs_type', fs_type), patch.object(pack, 'can_clone', lambda: self.clone_available), \
                 patch.object(pack.os, 'replace', publish), patch.object(pack, 'clone', cloned), patch.object(pack.Zip, 'kept', kept_entry), patch.object(pack.Zip, 'reuse', copy_entry), contextlib.redirect_stdout(io.StringIO()) as output:
             pack.main()
         self.output = output.getvalue()
@@ -225,7 +242,18 @@ class PackIpa(unittest.TestCase):
 
     def test_clone_failure_copies_compressed(self):
         self.run_pack()
-        with patch.object(pack, 'clone', return_value=False), patch.object(pack, 'load', side_effect=AssertionError('recompressed')):
+        self.clone_impl = lambda old, dst: False
+        with patch.object(pack, 'load', side_effect=AssertionError('recompressed')):
+            self.run_pack()
+        self.clone_impl = None
+        self.assertEqual(self.kept, 0); self.assertEqual(self.reused, 6); self.same_as_fresh()
+
+    def test_no_clone_availability_skips_the_kept_run(self):   # Windows: no prefix is kept, eligible files are still copied compressed
+        self.assertEqual(pack.can_clone(), sys.platform == 'darwin')
+        self.run_pack()
+        self.clone_available = False
+        with patch.object(pack, 'prefix', side_effect=AssertionError('prefix kept without a clone')), \
+                patch.object(pack, 'load', side_effect=AssertionError('recompressed')):
             self.run_pack()
         self.assertEqual(self.kept, 0); self.assertEqual(self.reused, 6); self.same_as_fresh()
 
@@ -296,14 +324,14 @@ class PackIpa(unittest.TestCase):
         self.run_pack(); self.assertEqual(self.reused, 0); self.assertEqual(self.kept, 0); self.same_as_fresh()
 
     def test_clone_uses_checked_inode_after_path_replaced(self):
-        self.run_pack(); clone = pack.clone; old_bytes = self.out.read_bytes()
+        self.run_pack(); old_bytes = self.out.read_bytes()
         def checked_clone(old, dst):
-            self.assertEqual(os.pread(old.fileno(), len(old_bytes), 0), old_bytes)
+            self.assertEqual(pack.read_at(old, len(old_bytes), 0), old_bytes)
             replacement = self.tmp / 'replacement'; replacement.write_bytes(b'wrong inode')
             with open(replacement, 'r+b') as f: f.truncate(len(old_bytes))
             os.replace(replacement, self.out)
-            return clone(old, dst)
-        with patch.object(pack, 'clone', checked_clone): self.run_pack()
+            return self.clone_bytes(old, dst)
+        self.clone_impl = checked_clone; self.run_pack(); self.clone_impl = None
         self.assertGreater(self.kept, 0); self.same_as_fresh()
 
     def test_stat_before_publish_and_stale_partial_cleanup(self):
@@ -392,28 +420,98 @@ class PackIpa(unittest.TestCase):
         self.assertEqual(len(opened), 1)
         self.assertTrue(opened[0].closed)
 
-    def test_non_apfs_mapping_never_reuses_files(self):
+    def test_non_apfs_ntfs_mapping_never_reuses_files(self):
         self.assertEqual(pack.fs_type(self.tmp / 'missing'), b'')
         self.run_pack()
-        for unsafe, filesystem, expected in (({str(self.rom)}, b'exfat', 2), ({str(self.app)}, b'exfat', 4), ({str(self.app), str(self.rom)}, b'', 0)):
+        for unsafe, filesystem, expected in (({str(self.rom)}, b'exfat', 2), ({str(self.app)}, b'exfat', 4),
+                                             ({str(self.app), str(self.rom)}, b'', 0), ({str(self.app), str(self.rom)}, b'fat32', 0)):
             with self.subTest(unsafe=unsafe, filesystem=filesystem):
-                with patch.object(pack, 'fs_type', side_effect=lambda root: filesystem if root in unsafe else b'apfs') as fs, \
-                        patch.object(pack, 'load_index', wraps=pack.load_index) as load_index, \
+                self.fs_types = {root: filesystem for root in unsafe}
+                with patch.object(pack, 'load_index', wraps=pack.load_index) as load_index, \
                         patch.object(pack, 'load', wraps=pack.load) as loaded:
                     self.run_pack()
                 self.assertEqual(self.reused, expected)
                 self.assertEqual(load_index.call_count, int(expected > 0))
                 if expected == 0: self.assertEqual(self.kept, 0)
-                self.assertEqual({call.args[0] for call in fs.call_args_list}, {str(self.app), str(self.rom)})
-                self.assertEqual(fs.call_count, 2)
+                self.assertEqual(set(self.fs_calls), {str(self.app), str(self.rom)})
+                self.assertEqual(len(self.fs_calls), 2)
                 self.assertEqual(len(loaded.call_args_list), 6 - expected)
                 self.assertTrue(all(any(Path(call.args[0]).is_relative_to(root) for root in unsafe) for call in loaded.call_args_list))
                 for arc, root in (mapping.split('=', 1) for mapping in self.maps):
-                    message = f'reuse off for {arc}: not APFS'
+                    message = f'reuse off for {arc}: not APFS/NTFS'
                     self.assertEqual(self.output.count(message), int(root in unsafe))
                     if root in unsafe: self.assertIn(message, self.output.splitlines()[-1])
                 if expected == 4: self.assertGreater(self.kept, self.offset('romfs/text.txt'))
                 self.same_as_fresh()
+        self.fs_types = {}
+
+    def test_ntfs_refs_reuse_deflated_only_from_first_pack_index(self):
+        for filesystem, mode in ((b'apfs', 'trusted'), (b'ntfs', 'verified'), (b'refs', 'verified'), (b'exfat', 'off'), (b'', 'off')):
+            with patch.object(pack, 'fs_type', return_value=filesystem): self.assertEqual(pack.reuse_mode(str(self.rom)), mode)
+        self.clone_available = False   # Windows: nothing is kept, verified files are copied compressed
+        self.fs_types = {str(self.rom): b'exfat', str(self.app): b'exfat'}
+        self.run_pack()   # the first pack reuses nothing, but its index is what the next pack reuses from
+        self.assertEqual(self.reused, 0); self.assertTrue(Path(str(self.out) + '.idx').exists())
+        self.fs_types = {str(self.rom): b'ntfs', str(self.app): b'refs'}
+        with patch.object(pack, 'load_index', wraps=pack.load_index) as load_index, \
+                patch.object(pack, 'load', wraps=pack.load) as loaded:
+            self.run_pack()
+        self.assertEqual(self.kept, 0)
+        self.assertEqual(self.reused, 4)   # the deflated files; the stored random.bin and empty are packed again
+        self.assertEqual(load_index.call_count, 1)
+        self.assertEqual({call.args[0] for call in loaded.call_args_list}, {str(self.rom / 'random.bin'), str(self.rom / 'déjà/empty')})
+        self.assertNotIn('reuse off', self.output)
+        self.assertIn('pack: keeping 0 bytes', self.output.splitlines())
+        with zipfile.ZipFile(self.out) as z:
+            self.assertEqual(z.getinfo('Payload/DmIOS.app/romfs/text.txt').compress_type, 8)
+            self.assertEqual(z.getinfo('Payload/DmIOS.app/romfs/random.bin').compress_type, 0)
+        self.same_as_fresh()
+        self.run_pack(); self.assertEqual(self.kept, 0); self.assertEqual(self.reused, 4)
+
+    def test_verified_reuse_crc_catches_same_size_stale_file_with_forged_index(self):
+        self.clone_available = False
+        self.fs_types = {str(self.rom): b'ntfs', str(self.app): b'ntfs'}
+        self.run_pack(); self.run_pack(); self.assertEqual(self.reused, 4)
+        source = self.rom / 'text.txt'; before = source.stat()
+        source.write_bytes(b'jello world ' * 4000)   # same size, different content
+        os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+        index = Path(str(self.out) + '.idx'); idx = json.loads(index.read_text())
+        st = source.stat()   # forge the row to the stale file's fingerprint, as NTFS metadata alone would leave it
+        idx['files']['Payload/DmIOS.app/romfs/text.txt'] = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, True]
+        index.write_text(json.dumps(idx))
+        with patch.object(pack, 'load', wraps=pack.load) as loaded: self.run_pack()
+        self.assertEqual(self.reused, 3)   # the CRC check refuses text.txt; the other deflated files still reuse
+        self.assertIn(str(source), {call.args[0] for call in loaded.call_args_list})
+        with zipfile.ZipFile(self.out) as z: self.assertEqual(z.read('Payload/DmIOS.app/romfs/text.txt'), b'jello world ' * 4000)
+        self.same_as_fresh()
+
+    def test_verified_match_blocks_symlink_and_stored_and_restat_change(self):
+        self.run_pack()
+        idx = json.loads(Path(str(self.out) + '.idx').read_text())
+        entries = {e.name: e for e in pack.entries([tuple(mapping.split('=', 1)) for mapping in self.maps], set())}
+        with zipfile.ZipFile(self.out) as z: infos = {i.filename: i for i in z.infolist()}
+        verified = {str(self.rom): 'verified', str(self.app): 'verified'}
+        trusted = {str(self.rom): 'trusted', str(self.app): 'trusted'}
+        with open(self.out, 'rb') as old:
+            for name in ('Payload/DmIOS.app/sub/link', 'Payload/DmIOS.app/romfs/random.bin'):
+                e = entries[name]
+                self.assertIsNone(pack.match(e, idx['files'].get(name), infos[name], old, idx, verified), name)
+                self.assertIsNotNone(pack.match(e, idx['files'].get(name), infos[name], old, idx, trusted), name)
+            e = entries['Payload/DmIOS.app/romfs/text.txt']; row = idx['files'][e.name]
+            self.assertIsNotNone(pack.match(e, row, infos[e.name], old, idx, verified))
+            changed = types.SimpleNamespace(st_mode=e.st.st_mode, st_size=e.st.st_size, st_mtime_ns=e.st.st_mtime_ns + 1,
+                                            st_ctime_ns=e.st.st_ctime_ns, st_ino=e.st.st_ino)
+            with patch.object(pack.os, 'stat', return_value=changed):   # the file changed while it was being verified
+                self.assertIsNone(pack.match(e, row, infos[e.name], old, idx, verified))
+
+    def test_read_at_without_pread(self):
+        path = self.tmp / 'bytes'; path.write_bytes(bytes(range(256)) * 4)
+        with open(path, 'rb') as f:
+            self.assertEqual(pack.read_at(f, 10, 5), bytes(range(5, 15)))
+            with patch.object(pack, '_pread', None):   # Windows has no os.pread
+                self.assertEqual(pack.read_at(f, 10, 5), bytes(range(5, 15)))
+                self.assertEqual(pack.read_at(f, 10, 1020), bytes(range(252, 256)))
+                self.assertEqual(pack.read_at(f, 0, 0), b'')
 
     def test_progress_excludes_kept_bytes(self):
         with patch.object(nsp, 'PROG'):

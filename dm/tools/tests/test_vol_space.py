@@ -1,5 +1,7 @@
 """vol_space: 64-bit unallocated space via Darwin's statfs64 (avoiding 32-bit statvfs wrap on large SMB shares), APFS purgeable space via CoreFoundation
-(important_bytes), free_bytes asking the nearest existing folder, and statfs64 file system type detection. No game files needed (temporary files only)."""
+(important_bytes), free_bytes asking the nearest existing folder, and file system type detection (statfs64 on macOS, GetVolumeInformationW on Windows).
+No game files needed (temporary files only)."""
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -79,6 +81,31 @@ class FreeBytes(unittest.TestCase):
         with mock.patch.object(vol_space.sys, 'platform', 'linux'):
             self.assertEqual(vol_space.statfs_type(self.tmp), b'')
             self.assertEqual(vol_space.fs_type(self.tmp), '')
+
+    def test_windows_fs_type_via_volume_information(self):   # kernel32 faked, so this runs on any host
+        asked = []
+        def volume_path(path, root, size):
+            asked.append(path); root.value = 'C:\\'; return 1
+        def volume_info(root, label, label_size, serial, max_component, flags, name, name_size):
+            asked.append(root); name.value = 'NTFS'; return 1
+        kernel32 = types.SimpleNamespace(GetVolumePathNameW=volume_path, GetVolumeInformationW=volume_info)
+        with mock.patch.object(vol_space.sys, 'platform', 'win32'), \
+                mock.patch.object(vol_space.ctypes, 'windll', types.SimpleNamespace(kernel32=kernel32), create=True):
+            self.assertEqual(vol_space.statfs_type(self.tmp), b'ntfs')   # lower case, as Darwin's names are
+            self.assertEqual(vol_space.fs_type(self.tmp / 'missing/nested'), 'ntfs')
+            self.assertEqual(vol_space.statfs_type(self.tmp / 'missing'), b'')
+            kernel32.GetVolumeInformationW = lambda *args: 0
+            self.assertEqual(vol_space.statfs_type(self.tmp), b'')
+            kernel32.GetVolumePathNameW = lambda *args: 0
+            self.assertEqual(vol_space.statfs_type(self.tmp), b'')
+        self.assertEqual(asked[1], 'C:\\')
+
+    @unittest.skipUnless(os.name == 'nt', 'GetVolumeInformationW is a Windows call')
+    def test_windows_reports_fs_type(self):
+        self.assertEqual(vol_space.statfs_type(self.tmp / 'missing'), b'')
+        name = vol_space.statfs_type(self.tmp)
+        self.assertTrue(name); self.assertEqual(name, name.lower())
+        self.assertEqual(vol_space.fs_type(self.tmp / 'missing/nested'), name.decode('ascii'))
 
     @unittest.skipUnless(sys.platform == 'darwin', 'statfs64 is a macOS call')
     def test_macos_reports_fs_type(self):

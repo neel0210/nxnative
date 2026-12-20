@@ -11,10 +11,12 @@
 #   --shader-files: an NVN game's shader library goes in as its separate files, msl/b-<chain>/, not as the one file b-<chain>.img, for install tools that cannot copy a large file (AltServer: 2 GiB,
 #     docs/reference/packing.md). Off by default: one file installs faster than tens of thousands, and other install tools take it whatever its size
 #   Writes <out.ipa>.partial and renames it at the end; prints "pack: N entries, X bytes" first (the NSP script's progress total, X = the files' bytes) and a summary line last
-#   Repeat packs reuse a file when its size, mtime_ns, ctime_ns and inode are unchanged (true on APFS). A tool that rewrites in place and restores mtime defeats this if ctime also stays
-#   unchanged; --no-reuse forces a full pack. The index holds only source metadata and compression settings; ZIP metadata comes from the old IPA.
-#   Only mappings whose source folder is on APFS reuse files; other mappings pack their files again. The kept run needs an APFS clone of the old IPA; if cloning fails, eligible files are copied compressed.
-#   Reused bytes are not checked against their CRC: damage inside the old IPA carries over. Use --no-reuse or delete <out.ipa>.idx to rebuild
+#   Repeat packs reuse a file when its size, mtime_ns, ctime_ns and inode are unchanged. On APFS that fingerprint is trusted: a tool that rewrites in place and restores mtime
+#   defeats it if ctime also stays unchanged. On NTFS/ReFS it is only a prefilter (ctime is the creation time there, and mtime can be restored): a deflated entry is copied
+#   compressed only after the source streams to the old entry's CRC32 and length and its fingerprint still matches afterwards; stored entries and symlinks are packed again.
+#   --no-reuse forces a full pack. The index holds only source metadata and compression settings; ZIP metadata comes from the old IPA.
+#   Only mappings whose source folder is on APFS or NTFS/ReFS reuse files; other mappings pack their files again. The kept run needs a clone of the old IPA (macOS); without
+#   one, eligible files are copied compressed. Reused bytes are not checked against their CRC: damage inside the old IPA carries over. Use --no-reuse or delete <out.ipa>.idx to rebuild
 import argparse, atexit, collections, concurrent.futures as cf, ctypes, json, os, re, shutil, stat, struct, sys, tempfile, time, zipfile, zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', 'tools'))
@@ -89,7 +91,22 @@ def clone(old, dst):   # clone the checked inode, even if its path was replaced;
     except (AttributeError, OSError): return False
 
 
+def can_clone(): return sys.platform == 'darwin'   # only macOS clones the old IPA for the kept run; elsewhere eligible files are copied compressed
+
+
+_pread = getattr(os, 'pread', None)   # Windows has no os.pread
+
+
+def read_at(f, n, at):   # n bytes of the open file f at offset at (fewer only at its end), without moving where f reads from where pread exists
+    if _pread is not None: return _pread(f.fileno(), n, at)
+    f.seek(at); return f.read(n)
+
+
 def fs_type(root): return vol_space.statfs_type(root)   # unknown identity (b''): do not reuse
+
+
+def reuse_mode(root):   # per mapping source folder: APFS trusts the fingerprint, NTFS/ReFS verify content, anything else packs again
+    return {b'apfs': 'trusted', b'ntfs': 'verified', b'refs': 'verified'}.get(fs_type(root), 'off')
 
 
 class Zip:
@@ -159,7 +176,7 @@ class Zip:
         left, at = csize, info.header_offset + 30 + nl + el
         h = self.local(e, method, crc, csize, usize, usize >= L32 or csize >= L32)
         while left:
-            b = os.pread(old.fileno(), min(CHUNK, left), at)
+            b = read_at(old, min(CHUNK, left), at)
             if not b: sys.exit(f'[RED] pack_ipa: the old IPA ended while {e.name} was copied from it')
             self.w(b); left -= len(b); at += len(b)
         self.central(e, h, method, crc, csize, usize)
@@ -194,29 +211,48 @@ def fingerprint(e, deflate):
     return [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, deflate]
 
 
-def match(e, row, info, old, idx, apfs):   # one header comparison for both the kept run and later compressed copies
+def verified(e, row, info):   # NTFS/ReFS: the source still streams to the old entry's CRC32 and length, and its fingerprint is unchanged after the read
+    crc, length = 0, 0
+    try:
+        with open(e.path, 'rb') as f:
+            while b := f.read(CHUNK):
+                length += len(b)
+                if length > info.file_size: return False
+                crc = zlib.crc32(b, crc)
+        st = os.stat(e.path)
+    except OSError: return False
+    return (length == info.file_size and crc == info.CRC and stat.S_ISREG(st.st_mode)
+            and fingerprint(e._replace(st=st), row[4]) == row)
+
+
+def match(e, row, info, old, idx, modes):   # one header comparison for both the kept run and later compressed copies
     if info is None: return None
     mode, data = e.st.st_mode if e.st else DIR_MODE, b''
-    if not stat.S_ISDIR(mode) and not apfs[e.root]: return None
+    reuse = modes[e.root]
+    if not stat.S_ISDIR(mode) and reuse == 'off': return None
     if stat.S_ISREG(mode):
-        if idx['files'].get(e.name) != row or info.file_size != e.st.st_size or info.compress_type not in (0, 8): return None
+        # fingerprint prefilter first; a stored entry gains nothing from a verified copy, so verified reuse is deflated only
+        if idx['files'].get(e.name) != row or info.file_size != e.st.st_size or info.compress_type not in ((8,) if reuse == 'verified' else (0, 8)): return None
         method, crc, csize, usize = info.compress_type, info.CRC, info.compress_size, info.file_size
     else:
-        if stat.S_ISLNK(mode): data = os.readlink(e.path).encode('utf-8', 'surrogateescape')
+        if stat.S_ISLNK(mode):
+            if reuse == 'verified': return None   # symlinks are packed again where the fingerprint is not trusted
+            data = os.readlink(e.path).encode('utf-8', 'surrogateescape')
         method, crc, csize, usize = 0, zlib.crc32(data), len(data), len(data)
         if (info.compress_type, info.CRC, info.compress_size, info.file_size) != (method, crc, csize, usize): return None
     h = header(e, method, crc, csize, usize, usize >= L32 or csize >= L32)
     if info.header_offset < 0 or info.header_offset + len(h[0]) + csize > idx['ipa'][0]: return None
-    if os.pread(old.fileno(), len(h[0]) + len(data), info.header_offset) != h[0] + data: return None
+    if read_at(old, len(h[0]) + len(data), info.header_offset) != h[0] + data: return None
+    if reuse == 'verified' and stat.S_ISREG(mode) and not verified(e, row, info): return None
     return h
 
 
-def prefix(es, files, infos, old, idx, apfs):
+def prefix(es, files, infos, old, idx, modes):
     keep, pos = [], 0
     for e in es:
         info = infos.get(e.name)
         if info is None or info.header_offset != pos: break
-        h = match(e, files.get(e.name), info, old, idx, apfs)
+        h = match(e, files.get(e.name), info, old, idx, modes)
         if h is None: break
         keep.append((e, info, h)); pos += len(h[0]) + info.compress_size
     return keep, pos
@@ -271,17 +307,17 @@ def main():
     es = entries(maps, {s.strip('/') for s in a.skip}, tuple(a.skip_suffix))
     total = sum(e.st.st_size for e in es if e.st and stat.S_ISREG(e.st.st_mode))
     print(f'pack: {len(es)} entries, {total} bytes', flush=True)
-    apfs = {root: fs_type(root) == b'apfs' for root in {src for _, src in maps}}
-    disabled = '; '.join(f'reuse off for {arc}: not APFS' for arc, src in maps if not apfs[src])
+    modes = {root: reuse_mode(root) for root in {src for _, src in maps}}
+    disabled = '; '.join(f'reuse off for {arc}: not APFS/NTFS' for arc, src in maps if modes[src] == 'off')
     flags = [not e.name.lower().endswith(store) if store else True for e in es]   # each file's deflate flag
     files = {e.name: fingerprint(e, f) for e, f in zip(es, flags) if e.st and stat.S_ISREG(e.st.st_mode)}
     part, tmp, ipart = a.out + '.partial', a.out + '.clone', a.out + '.idx.partial'
     for path in (part, tmp, ipart):
         if os.path.lexists(path): os.unlink(path)
-    old, idx, infos = (None, None, {}) if a.no_reuse or not any(apfs.values()) else load_index(a.out) or (None, None, {})
+    old, idx, infos = (None, None, {}) if a.no_reuse or not any(mode != 'off' for mode in modes.values()) else load_index(a.out) or (None, None, {})
     z = None
     try:
-        keep, kept = prefix(es, files, infos, old, idx, apfs) if old else ([], 0)
+        keep, kept = prefix(es, files, infos, old, idx, modes) if old and can_clone() else ([], 0)
         if kept:
             if clone(old, tmp):
                 with open(tmp, 'r+b') as f: f.truncate(kept)
@@ -303,7 +339,7 @@ def main():
             for e, deflate in zip(es[len(keep):], flags[len(keep):]):
                 if not (e.st and stat.S_ISREG(e.st.st_mode)): pend.append(('other', e, None)); continue
                 info = infos.get(e.name)
-                h = match(e, files[e.name], info, old, idx, apfs) if old else None
+                h = match(e, files[e.name], info, old, idx, modes) if old else None
                 if h is not None: pend.append(('reuse', e, (info, h))); continue
                 if e.st.st_size > BIG:
                     while pend: inflight -= one()

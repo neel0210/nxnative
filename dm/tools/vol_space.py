@@ -4,7 +4,8 @@ On macOS, raw_free_bytes reads Darwin's 64-bit statfs64 (f_bavail * f_bsize), av
 in older Python builds. On APFS, space held by purgeable data (local Time Machine snapshots, caches the system deletes on demand) is not in unallocated blocks, and
 macOS frees that space while the build writes: Finder showed 68 GB available where statvfs showed 18.8 GB, and a build wrote 92 GB there. macOS reports that figure
 as kCFURLVolumeAvailableCapacityForImportantUsageKey, the capacity for writes a user asked for. free_bytes takes it, never less than raw_free_bytes, so no check
-becomes stricter (SMB reports 0 for important usage). Housekeeping nobody asked for (tree_tar.pack_quiet) and a failure's diagnosis (what was really left) read raw_free_bytes."""
+becomes stricter (SMB reports 0 for important usage). Housekeeping nobody asked for (tree_tar.pack_quiet) and a failure's diagnosis (what was really left) read raw_free_bytes.
+On Windows, statfs_type asks GetVolumePathNameW and GetVolumeInformationW for the volume's file system name (b'ntfs', b'refs', b'exfat', ...)."""
 import ctypes, functools, os, shutil, sys
 from pathlib import Path
 
@@ -78,18 +79,39 @@ def _statfs(path):
     return None
 
 
+def _windows_fs_type(path):
+    """The file system name of an existing path's volume on Windows (b'ntfs', b'refs', b'exfat', ...), lower case; b'' on a missing path or any error."""
+    try:
+        if not os.path.exists(path): return b''
+        kernel32 = ctypes.windll.kernel32
+        volume_path = kernel32.GetVolumePathNameW
+        volume_path.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32)
+        volume_path.restype = ctypes.c_int
+        root = ctypes.create_unicode_buffer(32768)   # a UNC volume path (\\server\share\) can pass MAX_PATH
+        if not volume_path(os.path.abspath(path), root, len(root)): return b''
+        volume_info = kernel32.GetVolumeInformationW
+        volume_info.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                                ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.c_wchar_p, ctypes.c_uint32)
+        volume_info.restype = ctypes.c_int
+        name = ctypes.create_unicode_buffer(256)
+        if not volume_info(root.value, None, 0, None, None, None, name, len(name)): return b''
+        return name.value.encode('ascii', 'ignore').lower()
+    except (AttributeError, OSError, TypeError, ValueError): return b''
+
+
 def statfs_type(path):
-    """The file system type name of an existing path via Darwin's statfs64 (e.g. b'apfs', b'exfat', b'msdos'); b'' off macOS, on missing paths, or on error."""
+    """The file system type name of an existing path (Darwin's statfs64: b'apfs', b'exfat', b'msdos'; Windows: b'ntfs', b'refs', b'exfat'); b'' elsewhere, on missing paths, or on error."""
+    if sys.platform == 'win32': return _windows_fs_type(path)
     fs = _statfs(path)
     return fs.f_fstypename if fs is not None else b''
 
 
-SLOW_SCRATCH_FS = ('exfat', 'msdos', 'smbfs', 'nfs')   # file systems where a build's scratch files are slow or fragile (FSKit user-space exFAT/FAT, network SMB/NFS): the NSP script's
+SLOW_SCRATCH_FS = ('exfat', 'msdos', 'fat', 'fat32', 'smbfs', 'nfs')   # file systems where a build's scratch files are slow or fragile (FSKit user-space exFAT/FAT, FAT on Windows, network SMB/NFS): the NSP script's
 # shader steps (scratch_environ) and pso_offline.py's metal-tt / metal-pack (Scratch) work elsewhere
 
 
 def fs_type(path):
-    """The file system type name of the volume holding path, which need not exist yet (its nearest existing parent is asked): 'apfs', 'exfat', 'msdos', ...; '' when unknown."""
+    """The file system type name of the volume holding path, which need not exist yet (its nearest existing parent is asked): 'apfs', 'ntfs', 'exfat', 'msdos', ...; '' when unknown."""
     return statfs_type(_existing_parent(path)).decode('ascii', 'ignore')
 
 
