@@ -189,5 +189,62 @@ class PackIpa(unittest.TestCase):
             self.assertEqual(modes['Payload/DmIOS.app/Info.plist'] & 0o777, 0o644 if os.name == 'nt' else modes['Payload/DmIOS.app/Info.plist'] & 0o777)
 
 
+class Contracts(unittest.TestCase):
+    """The Windows layer patches upstream by name; these pin the contracts a cherry-pick can break,
+    so drift fails here instead of on a Windows PC mid-build"""
+
+    def test_driver_patches_accept_upstream_signatures(self):
+        import ast
+        def funcs(path):
+            tree = ast.parse(Path(path).read_text(encoding='utf-8'))
+            out = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef):
+                    args = node.args
+                    out[node.name] = ([a.arg for a in args.args], [a.arg for a in args.kwonlyargs], args.kwarg is not None)
+            return out
+        up = funcs(REPO / 'scripts/build_ipa_from_nsp.py')
+        drv = funcs(WIN / 'build_ipa_windows.py')
+        for name in ('rewrite', 'find_nx_extract', 'check_prereqs', 'capture_glslc', 'capture_shaders', 'derive_profile'):
+            self.assertIn(name, up, name); self.assertIn(name, drv, name)
+            up_args, up_kw, _ = up[name]
+            drv_args, drv_kw, drv_star = drv[name]
+            missing = [a for a in up_args + up_kw if a not in drv_args + drv_kw]
+            self.assertTrue(not missing or drv_star, f'{name}: driver patch drops upstream parameters {missing}')
+
+    def test_build_app_env_contract(self):
+        sh = (REPO / 'dm/ios/tools/build_ipa.sh').read_text(encoding='utf-8')
+        app = (WIN / 'build_app.py').read_text(encoding='utf-8')
+        # Every build_ipa.sh input the Windows builder must honour or refuse by name
+        for key in ('PROGRAMS_TSV', 'DM_IOS_ROMFS_OVERLAY', 'DM_COPY_ROMFS', 'DM_SHADER_FILES', 'GFXAPI'):
+            self.assertIn(key, sh); self.assertIn(key, app, f'build_app.py ignores {key}')
+
+    def test_no_posix_only_pools_without_fallback(self):
+        drv = (WIN / 'build_ipa_windows.py').read_text(encoding='utf-8')
+        self.assertIn("DMSH_PROCS', '0'", drv)
+        self.assertIn("DM_REWRITE_J', '1'", drv)
+        self.assertIn('proc_group_win', drv)
+
+    def test_mods_ips_bounds_and_title_filter(self):
+        import mods
+        with self.assertRaises(ValueError): mods.parse_ips(b'PATCH' + b'\x00\x00\x10\x00\x40abc')
+        with self.assertRaises(ValueError): mods.parse_ips(b'PATCH' + b'\x00\x00\x10\x00\x00\x00')
+        self.assertEqual(mods.parse_ips(b'PATCH\x00\x00\x10\x00\x02abEOF'), [(16, b'ab')])
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for tid in ('0100000000001000', '0100000000002000'):
+                ex = d / 'atmosphere/contents' / tid / 'exefs'; ex.mkdir(parents=True)
+                (ex / 'x.pchtxt').write_text('@nsobid-00\n')
+                (d / 'atmosphere/contents' / tid / 'romfs').mkdir()
+            patches, romfs = mods.find(d, '0100000000001000')
+            self.assertEqual(len(patches), 1); self.assertEqual(len(romfs), 1)
+            self.assertIn('0100000000001000', str(patches[0]))
+
+    def test_proc_group_win(self):
+        import proc_group_win as pg
+        with pg.Group([sys.executable, '-c', 'print("a")'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as g:
+            self.assertEqual(list(g.lines()), ['a\n']); self.assertEqual(g.finish(), 0)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

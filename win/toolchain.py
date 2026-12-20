@@ -5,7 +5,7 @@
 #   shader translator   the committed .NET DLLs in dm/gfx/tools/dmsh_xlate_bin, run with `dotnet dmsh_xlate.dll` (the Mach-O apphost next to them cannot run here)
 # On Linux the same toolchain runs with native builds of LLVM, .NET, spirv-cross and zstd; only the Metal Developer Tools for Windows stay Windows programs, run under Wine (cmd()).
 # Paths come from environment variables first, then win/toolchain.json (see win/toolchain.example.json), then well-known install locations.
-import glob, json, os, plistlib, shutil, sys
+import functools, glob, json, os, plistlib, shutil, sys
 from pathlib import Path
 
 WIN = Path(__file__).resolve().parent
@@ -19,7 +19,8 @@ IOS_DEPLOYMENT = '26.0'
 METAL_MACOS_TARGET = '15.0'   # the Mac shader libraries only feed the Mac-side reflection checks; Xcode's default would be the SDK version
 
 
-def _cfg():
+@functools.lru_cache(maxsize=1)
+def _cfg():   # read once per process: setting() is called per tool lookup, thousands of times in a shader build
     try: return json.loads(CONFIG.read_text(encoding='utf-8'))
     except FileNotFoundError: return {}
     except ValueError as e: sys.exit(f'[RED] {CONFIG}: {e}')
@@ -54,6 +55,7 @@ def _first(paths):
     return None
 
 
+@functools.lru_cache(maxsize=1)
 def metal_tools_root():
     """The Metal Developer Tools for Windows install folder (holds ios/ and macos/ toolchains)"""
     cands = [setting('metal_tools')]
@@ -62,6 +64,7 @@ def metal_tools_root():
     return _first(cands)
 
 
+@functools.lru_cache(maxsize=None)
 def metal_tool(sdk, name):
     """metal.exe / metallib.exe of the iOS (sdk iphoneos) or macOS (sdk macosx) toolchain"""
     root = metal_tools_root()
@@ -74,6 +77,7 @@ def metal_tool(sdk, name):
     return None
 
 
+@functools.lru_cache(maxsize=1)
 def llvm_bin():
     cands = [setting('llvm')]
     for base in (os.environ.get('ProgramFiles', r'C:\Program Files'),):
@@ -84,6 +88,7 @@ def llvm_bin():
     return Path(c).parent if c else None
 
 
+@functools.lru_cache(maxsize=None)
 def llvm_tool(name):
     b = llvm_bin()
     if b and (b / f'{name}{EXE}').exists(): return b / f'{name}{EXE}'
@@ -91,10 +96,11 @@ def llvm_tool(name):
     return Path(w) if w else None
 
 
+@functools.lru_cache(maxsize=1)
 def ios_sdk():
     """The iPhoneOS SDK folder (iPhoneOS<ver>.sdk, from Xcode.xip via win/sdk/extract_xip.py)"""
     cands = [setting('ios_sdk')]
-    cands += sorted(glob.glob(str(WIN / 'sdk' / 'out' / '**' / 'iPhoneOS*.sdk'), recursive=True), reverse=True)
+    cands += sorted(glob.glob(str(WIN / 'sdk' / 'out' / '**' / 'iPhoneOS*.sdk'), recursive=True), key=lambda p: [int(x) if x.isdigit() else x for x in __import__('re').split(r'(\d+)', p)], reverse=True)
     return _first(cands)
 
 
@@ -114,6 +120,7 @@ def sdk_settings(sdk):
     return ver, build
 
 
+@functools.lru_cache(maxsize=1)
 def dotnet():
     w = shutil.which('dotnet') or (None if WINDOWS else _first([Path.home() / '.dotnet/dotnet']))   # dotnet-install.sh puts it in ~/.dotnet, which upstream's TOOL_PATHS also searches
     return Path(w) if w else None
@@ -123,6 +130,7 @@ def xlate_dll():
     return REPO / 'dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll'
 
 
+@functools.lru_cache(maxsize=None)
 def tool_on_path(name):
     """A native build of a cross-platform tool (spirv-cross, glslangValidator, zstd): win/toolchain.json may name its folder"""
     d = setting(name.replace('-', '_') + '_dir')

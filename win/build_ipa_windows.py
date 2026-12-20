@@ -37,6 +37,20 @@ def main():
         elif a == '--no-entitlements': os.environ['NXW_ENTITLEMENTS'] = '0'   # an unsigned executable, as before
         else: rest.append(a)
     sys.argv[1:] = rest
+    if os.name == 'nt':
+        # Upstream assumes POSIX at import time (signal.SIGHUP in its stop set) and in its worker
+        # pools (multiprocessing fork in dmsh_build / patch_nso, which Windows does not have).
+        # Name the missing signals, give it the Windows process-group module, and keep the pools
+        # in-process: dmsh_build's threads and one rewrite worker per module (modules still run
+        # in parallel). Slower than forked workers; the alternative is not running at all
+        import signal
+        for name in ('SIGHUP', 'SIGSTOP', 'SIGCONT', 'SIGKILL'):
+            if not hasattr(signal, name): setattr(signal, name, signal.SIGTERM)
+        os.environ.setdefault('DMSH_PROCS', '0')
+        os.environ.setdefault('DM_REWRITE_J', '1')
+        sys.path.insert(0, str(WIN))
+        import proc_group_win
+        sys.modules['proc_group'] = proc_group_win
     # every Python the pipeline starts loads the shim; this one too
     os.environ['PYTHONPATH'] = os.pathsep.join([str(SHIM)] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p])
     os.environ.setdefault('PYTHONUTF8', '1')   # the pipeline reads and writes UTF-8 text without naming the encoding
@@ -69,21 +83,31 @@ def main():
         if not xlate.parent.is_dir(): raise BuildError(f'the shader translator is missing from the repository: {xlate}')
     up.check_prereqs = check_prereqs
 
-    def build_nx_extract(repo, work, logs, env):
-        import tempfile, shutil
-        nx = work / 'tools/nx_extract/nx_extract'
-        with tempfile.TemporaryDirectory(prefix='nx_extract_') as t:
-            up.run(['dotnet', 'build', repo / 'dm/tools/nx_extract', '-c', 'Release', '-o', t, '-v', 'quiet', '-nologo'], logs / 'nx_extract_build.log', env=env)
-            if not (Path(t) / 'nx_extract.exe').exists(): raise BuildError(f'nx_extract built without an executable (see {logs / "nx_extract_build.log"})')
-            up.rmtree(nx.parent); shutil.copytree(t, nx.parent)
-        return nx   # Windows starts nx_extract.exe for this path
-    if tc.WINDOWS: up.build_nx_extract = build_nx_extract   # on Linux dotnet writes nx_extract, as upstream expects
+    # Upstream's nx_extract is a committed Mach-O (find_nx_extract runs it directly), which no
+    # Windows PC starts. Build the same source with dotnet once, cached under win/build keyed by
+    # the source sha upstream checks, and hand that executable to the pipeline instead
+    orig_find_nx_extract = up.find_nx_extract
+    def find_nx_extract(repo, env):
+        if not tc.WINDOWS: return orig_find_nx_extract(repo, env)
+        sha = up.nx_extract_source_sha(repo)
+        out = WIN / 'build' / f'nx_extract-{sha}'
+        exe = out / 'nx_extract.exe'
+        if not exe.exists():
+            out.mkdir(parents=True, exist_ok=True)
+            log = out / 'build.log'
+            up.run(['dotnet', 'build', repo / 'dm/tools/nx_extract', '-c', 'Release', '-o', str(out), '-v', 'quiet', '-nologo'], log, env=env)
+            if not exe.exists(): raise BuildError(f'nx_extract built without an executable (see {log})')
+        r = subprocess.run([str(exe), '--source-sha'], capture_output=True, text=True, env=env, timeout=up.FIRST_START_S, errors='replace')
+        if r.returncode or r.stdout.strip() != sha:
+            raise BuildError(f'nx_extract does not run or was not built from the in-repo source (embedded {r.stdout.strip() or "?"} / in repo {sha}): delete {out} and build again')
+        return exe
+    up.find_nx_extract = find_nx_extract
 
     # address-region cuts for an sdk build sdk_patches.py does not register (win/sdk_auto_cuts.py), for a game with virtual address memory: written beside the rewrite, read by the
     # shim when patch_nso.py imports sdk_patches, and part of the rewrite's cache key (patch_files)
     import sdk_auto_cuts, json
     orig_rewrite, orig_patch_files = up.rewrite, up.patch_files
-    def rewrite(py, repo, exe_dir, out, env, logs, g, provisional=False):
+    def rewrite(py, repo, exe_dir, out, env, logs, g, provisional=False, **kw):   # kw: upstream's romfs / dlc_roms, forwarded
         sdk = exe_dir / 'sdk'
         jf = out.with_name(out.name + '.auto_sdk_cuts.json')
         if jf.exists(): jf.unlink()
@@ -105,7 +129,7 @@ def main():
         mf = out.with_name(out.name + '.mod_cuts.json')
         if mf.exists(): mf.unlink()
         mdir = Path(os.environ.get('NXW_MODS_DIR') or exe_dir.parents[3] / 'mods')   # the window stages the game files elsewhere and names the mods folder beside the originals
-        pfiles, rdirs = mods.find(mdir)
+        pfiles, rdirs = mods.find(mdir, getattr(g, 'id', None))
         if pfiles:
             sys.path.insert(0, str(REPO / 'dm/tools'))
             import importlib.util as ilu, glob
@@ -125,7 +149,7 @@ def main():
             os.environ['NXW_MODS_ROMFS'] = env['NXW_MODS_ROMFS'] = os.pathsep.join(map(str, rdirs))
             up.say(f'mods: {len(rdirs)} RomFS folder(s) to lay over the game files: ' + ', '.join(str(d.relative_to(mdir)) for d in rdirs))
         else: os.environ.pop('NXW_MODS_ROMFS', None); env.pop('NXW_MODS_ROMFS', None)
-        return orig_rewrite(py, repo, exe_dir, out, env, logs, g, provisional)
+        return orig_rewrite(py, repo, exe_dir, out, env, logs, g, provisional, **kw)
     up.rewrite = rewrite
     def patch_files(repo, exe_dir, mods, game_id=None):
         f = orig_patch_files(repo, exe_dir, mods, game_id)
@@ -169,7 +193,7 @@ def main():
         alias region beside Unity's own regions). The profile is stamped as upstream's check stamps it, so later builds keep the result"""
         up.PROG.stage('heap estimate (no Mac host)')
         sig = {}
-        if int(g.get('sys_resource', '0'), 0) and int(g.get('app_pool', '0'), 0) > 0x80000000:
+        if int(g.get('sys_resource', '0') or '0', 0) and int(g.get('app_pool', '0') or '0', 0) > 0x80000000:
             sig['app_pool'] = ('0x80000000', 'virtual address memory and no heap check on Windows: a 2 GB pool, so StandardAllocator\'s region (pool − used) leaves the alias region room for the game\'s own')
         for k, (v, why) in sig.items(): up.say(f'heap estimate: {k} {v}: {why}')
         if sig: g = up.set_keys(g, sig, 'Heap estimate on Windows (no Mac host)')
@@ -281,6 +305,16 @@ def main():
         up.PROG.end(f'{len(r[0])} shaders')
         return out
     up.capture_shaders = capture_shaders
+
+    # Captures that boot the game in the Mac host with no device route yet: refuse up front with
+    # the reason, instead of dying inside the decoder emulator after the rewrite
+    def capture_needs_mac(what):
+        def refuse(*args, **kw):
+            raise BuildError(f'this game needs {what}, which upstream captures by booting the game in the Mac host; '
+                             'there is no Windows or on-device route for it yet, so this game cannot be built on this PC')
+        return refuse
+    up.capture_nro = capture_needs_mac('its NRO modules captured')
+    up.capture_jit = capture_needs_mac('its JIT image captured')
 
     sys.argv[0] = str(REPO / 'scripts/build_ipa_from_nsp.py')
     return up.cli(sys.argv[1:])   # the upstream entry point: argument parsing, error reporting and the exit code

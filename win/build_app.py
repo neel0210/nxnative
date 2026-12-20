@@ -263,6 +263,11 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == '--prepare-xcode': die('--prepare-xcode makes an Xcode project: it needs a Mac (this Windows build packs the IPA directly)')
     env = os.environ
     game = env.get('GAME') or die('GAME is not set')
+    # build_ipa.sh inputs this builder does not implement yet: refuse loudly instead of packing
+    # an IPA that silently lacks the other programs / the RomFS overlay
+    if env.get('PROGRAMS_TSV'): die('a game of several programs (PROGRAMS_TSV) is not supported by the Windows builder yet: it would pack only the first program')
+    if env.get('DM_IOS_ROMFS_OVERLAY'): die('a RomFS overlay (DM_IOS_ROMFS_OVERLAY) is not supported by the Windows builder yet')
+    if env.get('DM_IOS_VARIANT'): die('an iOS variant build (DM_IOS_VARIANT) is not supported by the Windows builder yet')
     w = Path(env.get('W') or die('W is not set: W=<NSP folder>/<title ID>-work'))
     sys.path.insert(0, str(DM / 'games')); import game as gm
     prof = gm.load(game)
@@ -303,7 +308,9 @@ def main():
     gfx = env.get('GFXAPI') or ('nvn' if list((msl_ios / f'b-{v}').glob('*_b.metallib')) else 'vulkan' if (msl_ios / 'vk/vk_shaders.metallib').exists()
                                 else 'gl' if (msl_ios / 'gl/gl_shaders.metallib').exists() else 'nvn')
     capture = env.get('NXW_CAPTURE_IPA') == '1'   # a capture IPA: no shader libraries (the game runs only to compile its run-time shaders, which its env.txt has the host save)
-    if capture:
+    if gfx == 'none' and not capture:
+        msldir = 'none'   # a shaderless game (build_ipa.sh GFXAPI=none): no shader library is packed
+    elif capture:
         msldir = {'vulkan': 'vk', 'gl': 'gl'}.get(gfx, f'b-{v}'); msl_ios = w / 'build/ios/empty_msl'; (msl_ios / msldir).mkdir(parents=True, exist_ok=True)
         t('capture IPA: no shader libraries; the game saves the shaders it compiles at run time into Documents')
     elif gfx == 'vulkan':
@@ -411,24 +418,47 @@ def main():
     has_aoc = bool(aoc and aoc.is_dir() and any(aoc.iterdir()))
     if has_aoc: t('add-on content: ' + ' '.join(sorted(p.name for p in aoc.iterdir())))
     split = env.get('NXW_SPLIT_DATA', '')
-    maps = [f'Payload/DmIOS.app={app}']
-    if pso: maps.append(f'Payload/DmIOS.app/pso={pso}')
+    # Map order as build_ipa.sh: the files that change least first (RomFS, add-on, archive, shader
+    # libraries), the app last, so pack_ipa's kept-prefix reuse can hold across rebuilds
+    maps = []
     # The pulling vertex libraries (<key>_bp): IOS_PULL=0 omits them, unless an offline archive is packed, which always carries them (build_ipa.sh)
     skip_bp = not pso and env.get('IOS_PULL', '1') != '1'
     if split and split != '0':
         # Split build: the IPA holds only the app (small, quick to sign and install); the game files and shader libraries go to a data folder the player copies
         # into the app's Documents (dm/ios/Sources/main.m looks for <Documents>/romfs and <Documents>/<folder>/romfs, and takes msl/ and aoc/ beside it)
         data = Path(split) if split not in ('1', 'YES') else out_ipa.with_name(out_ipa.stem + '-data')
-        split_data(data, {'romfs': romfs, f'msl/{msldir}': msl_ios / msldir, **({'aoc': aoc} if has_aoc else {})},
+        parts = {'romfs': romfs, **({f'msl/{msldir}': msl_ios / msldir} if msldir != 'none' else {}), **({'aoc': aoc} if has_aoc else {})}
+        split_data(data, parts,
                    f'game\t{game}\nbundle_id\t{bundle_id}\nversion\t{version}\nchain\t{v}\ngfx\t{gfx}\n', name, skip_suffix=('_bp.metallib',) if skip_bp else ())
+    elif env.get('DM_COPY_ROMFS') == 'NO':
+        # Game files stay out (build_ipa.sh): the app takes Documents/romfs.img, named by romfs.id
+        t('no game files in the IPA (DM_COPY_ROMFS=NO): the app takes Documents/romfs.img')
+        if image:
+            ident = py(DM / 'tools/romfs_image.py', '--identity', romfs, game, version, pkg)
+            idf = base / 'romfs.id'; idf.write_text(ident + '\n', encoding='utf-8')
+            maps.append(f'Payload/DmIOS.app/romfs.id={idf}')
+            t(f'game files identity: {ident}')
     else:
-        maps.append(f'Payload/DmIOS.app/msl/{msldir}={msl_ios / msldir}')
-        if has_aoc: maps.append(f'Payload/DmIOS.app/aoc={aoc}')
         maps.append(f'Payload/DmIOS.app/romfs.img={romfs}' if image else f'Payload/DmIOS.app/romfs={romfs}')   # main.m romfs_locate opens <App>/romfs.img (build_ipa.sh)
+    if not (split and split != '0'):
+        if has_aoc: maps.append(f'Payload/DmIOS.app/aoc={aoc}')
+        if pso: maps.append(f'Payload/DmIOS.app/pso={pso}')
+        if msldir != 'none': maps.append(f'Payload/DmIOS.app/msl/{msldir}={msl_ios / msldir}')
+    maps.append(f'Payload/DmIOS.app={app}')
+    if not (split and split != '0'):
+        # Beside the RomFS, where the host finds them (build_ipa.sh): offline HTML, the nn::jit
+        # image, the other programs' RomFS
+        for extra in ('html', 'jit', 'romfs_programs'):
+            d = romfs.parent / extra
+            if d.is_dir():
+                maps.append(f'Payload/DmIOS.app/{extra}={d}')
+                t(f'{extra}: {d}')
     t('pack IPA (already-compressed game files stored, everything else deflated)')
     r = subprocess.run([sys.executable, str(IOS / 'tools/pack_ipa.py'), str(out_ipa), '--store', ':'.join(gp('zip_store').split(':')),
+                        *(['--shader-files'] if env.get('DM_SHADER_FILES') == '1' else []),
                         '--exec', 'Payload/DmIOS.app/DmIOS', '--skip', 'Payload/DmIOS.app/msl', '--skip', 'Payload/DmIOS.app/aoc', '--skip', 'Payload/DmIOS.app/romfs', '--skip', 'Payload/DmIOS.app/romfs.img',
-                        '--skip', 'Payload/DmIOS.app/pso', *(['--skip-suffix', '_bp.metallib'] if skip_bp else []), *maps])
+                        '--skip', 'Payload/DmIOS.app/pso', '--skip', 'Payload/DmIOS.app/html', '--skip', 'Payload/DmIOS.app/jit', '--skip', 'Payload/DmIOS.app/romfs_programs',
+                        *(['--skip-suffix', '_bp.metallib'] if skip_bp else []), *maps])
     if r.returncode: die('pack_ipa')
     sz = out_ipa.stat().st_size; t(f'done: {out_ipa} ({sz / 2**30:.1f} GB)' if sz >= 2**30 else f'done: {out_ipa} ({sz / 2**20:.1f} MB)')
 

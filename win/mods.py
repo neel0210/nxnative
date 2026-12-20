@@ -13,16 +13,20 @@ sys.path.insert(0, str(HERE.parent / 'dm/tools'))
 NSO_HEADER = 0x100   # IPS offsets count the NSO header (Atmosphere's convention)
 
 
-def find(mods_dir):
-    """(code patch files, romfs folders) under mods_dir"""
+def find(mods_dir, title_id=None):
+    """(code patch files, romfs folders) under mods_dir. An atmosphere/contents/<title ID> tree
+    for another game is skipped whole: code patches are build-ID gated, a RomFS overlay is not"""
     mods_dir = Path(mods_dir)
     if not mods_dir.is_dir(): return [], []
     patches, romfs = [], []
     for dp, dns, fns in os.walk(mods_dir):
+        parts = [p.lower() for p in Path(dp).relative_to(mods_dir).parts]
+        if title_id and len(parts) >= 2 and parts[-2] == 'contents' and parts[-1] != title_id.lower():
+            dns[:] = []; continue
         for d in list(dns):
             if d.lower() == 'romfs': romfs.append(Path(dp) / d); dns.remove(d)   # its contents are files to overlay, not more mods
         for f in fns:
-            if f.lower().endswith(('.ips', '.pchtxt')) and Path(dp).name.lower() == 'exefs' or f.lower().endswith('.pchtxt'):
+            if f.lower().endswith(('.ips', '.pchtxt')) and Path(dp).name.lower() == 'exefs':
                 patches.append(Path(dp) / f)
     return sorted(set(patches)), sorted(romfs)
 
@@ -34,11 +38,15 @@ def parse_ips(data):
     i, out = 5, []
     while i < len(data):
         if data[i:i + len(end)] == end and i + len(end) >= len(data) - 3: break
+        if i + n + 2 > len(data): raise ValueError('truncated IPS record')
         off = int.from_bytes(data[i:i + n], 'big'); i += n
         size = int.from_bytes(data[i:i + 2], 'big'); i += 2
         if size == 0:   # RLE record
+            if i + 3 > len(data): raise ValueError('truncated IPS RLE record')
             rl = int.from_bytes(data[i:i + 2], 'big'); out.append((off, data[i + 2:i + 3] * rl)); i += 3
-        else: out.append((off, data[i:i + size])); i += size
+        else:
+            if i + size > len(data): raise ValueError('truncated IPS record data')
+            out.append((off, data[i:i + size])); i += size
     return out
 
 

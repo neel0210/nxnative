@@ -30,17 +30,29 @@ if (os.name == 'nt' or os.environ.get('NXW_LINUX')) and not os.environ.get('NXW_
     # (dmsh_mtlcache.py) have threads finish the same entry at once; a replace that keeps failing onto an existing file of the same size is that race, and the copy goes
     import time as _time
     _replace = os.replace
+    def _same_bytes(a, b):
+        import hashlib
+        try:
+            if os.path.getsize(a) != os.path.getsize(b): return False
+            ha, hb = hashlib.sha256(), hashlib.sha256()
+            with _open(a, 'rb') as fa, _open(b, 'rb') as fb:
+                while True:
+                    ca, cb = fa.read(1 << 20), fb.read(1 << 20)
+                    if ca != cb: return False
+                    if not ca: return True
+        except OSError:
+            return False
     def _win_replace(src, dst, *a, **k):
         for i in range(20):
             try: return _replace(src, dst, *a, **k)
             except PermissionError:
                 if i == 19:
-                    try:
-                        if os.path.isfile(dst) and os.path.getsize(dst) == os.path.getsize(src): os.remove(src); return None
-                    except OSError: pass
+                    # The cache race this guards finishes the same entry twice, so the bytes match;
+                    # same size alone is not proof, and different bytes must not be discarded
+                    if os.path.isfile(dst) and _same_bytes(src, dst): os.remove(src); return None
                     raise
                 _time.sleep(0.05 * (i + 1))
-    os.replace = _win_replace
+    if os.name == 'nt': os.replace = _win_replace   # POSIX rename already replaces an open file
 
     class _NoLib:
         def __getattr__(self, name): raise AttributeError(f'{name} (no process-wide C library on Windows)')
@@ -137,9 +149,13 @@ if (os.name == 'nt' or os.environ.get('NXW_LINUX')) and not os.environ.get('NXW_
         if (not os.environ.get('NXW_MAC_METAL') and isinstance(args, (list, tuple)) and len(args) > 4 and isinstance(args[0], str)
                 and args[0].replace('\\', '/').rsplit('/', 1)[-1].lower() in ('xcrun', 'xcrun.exe') and args[1] in ('-sdk', '--sdk') and str(args[2]).startswith('macosx')
                 and args[3] in ('metal', 'metallib') and '-o' in args):
-            out = os.fspath(args[list(args).index('-o') + 1])
-            with _open(out, 'wb'): pass
-            return subprocess.CompletedProcess(args, 0, b'' if not k.get('text') else '', b'' if not k.get('text') else '')
+            i = list(args).index('-o')
+            if i + 1 < len(args):
+                out = Path(os.fspath(args[i + 1]))
+                if not out.is_absolute() and k.get('cwd'): out = Path(k['cwd']) / out
+                out.parent.mkdir(parents=True, exist_ok=True)
+                with _open(out, 'wb'): pass
+                return subprocess.CompletedProcess(args, 0, b'' if not k.get('text') else '', b'' if not k.get('text') else '')
         return _run(args, *a, **k)
     subprocess.run = _run_fast
 
