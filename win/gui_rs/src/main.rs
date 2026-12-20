@@ -5,8 +5,8 @@ mod core;
 use core::{
     file_kind_badge, find_python, find_repo, format_seconds, human_bytes, is_game_file,
     kill_process_tree, load_settings, reveal_in_explorer, save_settings, settings_path,
-    spawn_build, spawn_doctor, stage_folder, DoctorCheck, GuiSettings, LogKind, LogLine,
-    WorkerMsg, GUI_VERSION,
+    spawn_build, spawn_doctor, stage_folder, DoctorCheck, GuiSettings, LogKind, LogLine, WorkerMsg,
+    GUI_VERSION,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin,
@@ -22,29 +22,29 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-// Native dark slate palette (inspired by NxNative.app macOS + Windows 11 Fluent 2)
-const BG: Color32 = Color32::from_rgb(0x14, 0x14, 0x17);
-const TOPBAR: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1E);
-const CARD: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x23);
-const FIELD: Color32 = Color32::from_rgb(0x13, 0x13, 0x16);
-const FIELD_HI: Color32 = Color32::from_rgb(0x28, 0x28, 0x2F);
-const FIELD_HOVER: Color32 = Color32::from_rgb(0x32, 0x32, 0x3B);
-const BORDER: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x35);
-const BORDER_STRONG: Color32 = Color32::from_rgb(0x3F, 0x3F, 0x48);
-const TEXT: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF7);
-const MUTED: Color32 = Color32::from_rgb(0x98, 0x98, 0xA2);
-const FAINT: Color32 = Color32::from_rgb(0x6C, 0x6C, 0x76);
-const ACCENT: Color32 = Color32::from_rgb(0x0A, 0x84, 0xFF);
-const ACCENT_HI: Color32 = Color32::from_rgb(0x2B, 0x96, 0xFF);
-const ACCENT_BG: Color32 = Color32::from_rgb(0x13, 0x29, 0x42);
-const OK: Color32 = Color32::from_rgb(0x30, 0xD1, 0x58);
+// Jet-black palette (UI concept): true black window, near-black cards, logo pink/cyan accents
+const BG: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
+const CARD: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0A);
+const FIELD: Color32 = Color32::from_rgb(0x05, 0x05, 0x05);
+const FIELD_HI: Color32 = Color32::from_rgb(0x16, 0x16, 0x18);
+const FIELD_HOVER: Color32 = Color32::from_rgb(0x20, 0x20, 0x24);
+const BORDER: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
+const BORDER_STRONG: Color32 = Color32::from_rgb(0x33, 0x33, 0x3B);
+const TEXT: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF7);
+const MUTED: Color32 = Color32::from_rgb(0xA7, 0xA7, 0xB0);
+const FAINT: Color32 = Color32::from_rgb(0x72, 0x72, 0x7C);
+const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x2E, 0x63);
+const ACCENT_HI: Color32 = Color32::from_rgb(0xFF, 0x4D, 0x7E);
+const ACCENT_BG: Color32 = Color32::from_rgb(0x2A, 0x0E, 0x18);
+const CYAN: Color32 = Color32::from_rgb(0x22, 0xC3, 0xEE);
+const OK: Color32 = Color32::from_rgb(0x2E, 0xD9, 0x6B);
 const WARN: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x0A);
-const WARN_BG: Color32 = Color32::from_rgb(0x28, 0x20, 0x14);
+const WARN_BG: Color32 = Color32::from_rgb(0x1D, 0x15, 0x08);
 const WARN_BORDER: Color32 = Color32::from_rgb(0x52, 0x3B, 0x18);
 const BAD: Color32 = Color32::from_rgb(0xFF, 0x45, 0x3A);
-const BAD_BG: Color32 = Color32::from_rgb(0x2B, 0x17, 0x17);
-const RESULT_BG: Color32 = Color32::from_rgb(0x15, 0x26, 0x1C);
-const RESULT_BORDER: Color32 = Color32::from_rgb(0x26, 0x54, 0x38);
+const BAD_BG: Color32 = Color32::from_rgb(0x22, 0x0D, 0x0D);
+const RESULT_BG: Color32 = Color32::from_rgb(0x0A, 0x1F, 0x12);
+const RESULT_BORDER: Color32 = Color32::from_rgb(0x1E, 0x4D, 0x2E);
 
 const LOGO_PNG: &[u8] = include_bytes!("../../../docs/images/logo.png");
 const FONT_SEMI: &str = "semibold";
@@ -55,8 +55,8 @@ fn semibold(size: f32) -> FontId {
 
 fn load_system_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let fonts_dir = PathBuf::from(env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()))
-        .join("Fonts");
+    let fonts_dir =
+        PathBuf::from(env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts");
 
     let regular = ["segoeui.ttf", "SegUIVar.ttf"]
         .iter()
@@ -82,9 +82,10 @@ fn load_system_fonts(ctx: &egui::Context) {
         fonts
             .font_data
             .insert("sys_semi".to_owned(), FontData::from_owned(bytes).into());
-        fonts
-            .families
-            .insert(FontFamily::Name(FONT_SEMI.into()), vec!["sys_semi".to_owned()]);
+        fonts.families.insert(
+            FontFamily::Name(FONT_SEMI.into()),
+            vec!["sys_semi".to_owned()],
+        );
     } else {
         let fallback = fonts
             .families
@@ -113,7 +114,7 @@ fn apply_visuals(ctx: &egui::Context) {
     v.window_fill = CARD;
     v.panel_fill = BG;
     v.extreme_bg_color = FIELD;
-    v.faint_bg_color = Color32::from_rgb(0x1B, 0x1B, 0x20);
+    v.faint_bg_color = Color32::from_rgb(0x0D, 0x0D, 0x0F);
     v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(8);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
@@ -148,8 +149,20 @@ fn apply_visuals(ctx: &egui::Context) {
 
 fn draw_check(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
     let s = Stroke::new(1.9_f32, col);
-    p.line_segment([c + Vec2::new(-r * 0.55, r * 0.05), c + Vec2::new(-r * 0.12, r * 0.48)], s);
-    p.line_segment([c + Vec2::new(-r * 0.12, r * 0.48), c + Vec2::new(r * 0.62, -r * 0.42)], s);
+    p.line_segment(
+        [
+            c + Vec2::new(-r * 0.55, r * 0.05),
+            c + Vec2::new(-r * 0.12, r * 0.48),
+        ],
+        s,
+    );
+    p.line_segment(
+        [
+            c + Vec2::new(-r * 0.12, r * 0.48),
+            c + Vec2::new(r * 0.62, -r * 0.42),
+        ],
+        s,
+    );
 }
 
 fn draw_x(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
@@ -165,18 +178,33 @@ fn draw_warn_tri(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
         c + Vec2::new(-r * 0.95, r * 0.75),
     ];
     p.add(egui::Shape::closed_line(pts, Stroke::new(1.5_f32, col)));
-    p.line_segment([c + Vec2::new(0.0, -r * 0.25), c + Vec2::new(0.0, r * 0.25)], Stroke::new(1.5_f32, col));
+    p.line_segment(
+        [c + Vec2::new(0.0, -r * 0.25), c + Vec2::new(0.0, r * 0.25)],
+        Stroke::new(1.5_f32, col),
+    );
     p.circle_filled(c + Vec2::new(0.0, r * 0.48), 1.0, col);
 }
 
 fn draw_chevron(p: &egui::Painter, c: Pos2, r: f32, down: bool, col: Color32) {
     let s = Stroke::new(1.6_f32, col);
     if down {
-        p.line_segment([c + Vec2::new(-r, -r * 0.35), c + Vec2::new(0.0, r * 0.45)], s);
-        p.line_segment([c + Vec2::new(0.0, r * 0.45), c + Vec2::new(r, -r * 0.35)], s);
+        p.line_segment(
+            [c + Vec2::new(-r, -r * 0.35), c + Vec2::new(0.0, r * 0.45)],
+            s,
+        );
+        p.line_segment(
+            [c + Vec2::new(0.0, r * 0.45), c + Vec2::new(r, -r * 0.35)],
+            s,
+        );
     } else {
-        p.line_segment([c + Vec2::new(-r * 0.35, -r), c + Vec2::new(r * 0.45, 0.0)], s);
-        p.line_segment([c + Vec2::new(r * 0.45, 0.0), c + Vec2::new(-r * 0.35, r)], s);
+        p.line_segment(
+            [c + Vec2::new(-r * 0.35, -r), c + Vec2::new(r * 0.45, 0.0)],
+            s,
+        );
+        p.line_segment(
+            [c + Vec2::new(r * 0.45, 0.0), c + Vec2::new(-r * 0.35, r)],
+            s,
+        );
     }
 }
 
@@ -196,7 +224,10 @@ fn draw_dashed_rect(p: &egui::Painter, rect: Rect, col: Color32, dash: f32, gap:
     while x < rect.right() - 8.0 {
         let x2 = (x + dash).min(rect.right() - 8.0);
         p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x2, rect.top())], s);
-        p.line_segment([Pos2::new(x, rect.bottom()), Pos2::new(x2, rect.bottom())], s);
+        p.line_segment(
+            [Pos2::new(x, rect.bottom()), Pos2::new(x2, rect.bottom())],
+            s,
+        );
         x += step;
     }
     // Left & right
@@ -215,7 +246,7 @@ fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool, width: f32) -> 
     let fill = if !enabled {
         FIELD_HI
     } else if resp.is_pointer_button_down_on() {
-        Color32::from_rgb(0x00, 0x6E, 0xDC)
+        Color32::from_rgb(0xD6, 0x1F, 0x4E)
     } else if hovered {
         ACCENT_HI
     } else {
@@ -224,9 +255,20 @@ fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool, width: f32) -> 
     let fg = if enabled { Color32::WHITE } else { FAINT };
     ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
     if !enabled {
-        ui.painter().rect_stroke(rect, CornerRadius::same(7), Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(7),
+            Stroke::new(1.0_f32, BORDER),
+            StrokeKind::Inside,
+        );
     }
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, semibold(13.0), fg);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        semibold(13.0),
+        fg,
+    );
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -234,24 +276,19 @@ fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool, width: f32) -> 
     }
 }
 
-fn danger_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(98.0, 32.0), Sense::click());
-    let fill = if resp.hovered() {
-        Color32::from_rgb(0xFF, 0x5E, 0x54)
-    } else {
-        BAD
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, semibold(12.5), Color32::WHITE);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 fn secondary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(if enabled { TEXT } else { FAINT }))
-        .fill(if enabled { FIELD_HI } else { FIELD })
-        .stroke(Stroke::new(1.0_f32, if enabled { BORDER_STRONG } else { BORDER }))
-        .corner_radius(CornerRadius::same(6))
-        .min_size(Vec2::new(0.0, 28.0));
+    let btn = egui::Button::new(RichText::new(label).size(12.0).color(if enabled {
+        TEXT
+    } else {
+        FAINT
+    }))
+    .fill(if enabled { FIELD_HI } else { FIELD })
+    .stroke(Stroke::new(
+        1.0_f32,
+        if enabled { BORDER_STRONG } else { BORDER },
+    ))
+    .corner_radius(CornerRadius::same(6))
+    .min_size(Vec2::new(0.0, 28.0));
     ui.add_enabled(enabled, btn)
 }
 
@@ -261,7 +298,12 @@ fn segmented_control(ui: &mut egui::Ui, split: &mut bool, enabled: bool) -> bool
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(7), FIELD);
-    p.rect_stroke(rect, CornerRadius::same(7), Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(7),
+        Stroke::new(1.0_f32, BORDER),
+        StrokeKind::Inside,
+    );
 
     let half = (width - 4.0) / 2.0;
     let active_idx = if *split { 1.0 } else { 0.0 };
@@ -269,8 +311,17 @@ fn segmented_control(ui: &mut egui::Ui, split: &mut bool, enabled: bool) -> bool
         Pos2::new(rect.left() + 2.0 + active_idx * half, rect.top() + 2.0),
         Vec2::new(half, height - 4.0),
     );
-    p.rect_filled(thumb, CornerRadius::same(5), Color32::from_rgb(0x36, 0x36, 0x40));
-    p.rect_stroke(thumb, CornerRadius::same(5), Stroke::new(1.0_f32, Color32::from_rgb(0x4A, 0x4A, 0x56)), StrokeKind::Inside);
+    p.rect_filled(
+        thumb,
+        CornerRadius::same(5),
+        Color32::from_rgb(0x2B, 0x2B, 0x31),
+    );
+    p.rect_stroke(
+        thumb,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, Color32::from_rgb(0x3D, 0x3D, 0x47)),
+        StrokeKind::Inside,
+    );
 
     let left_c = Pos2::new(rect.left() + 2.0 + half * 0.5, rect.center().y);
     let right_c = Pos2::new(rect.left() + 2.0 + half * 1.5, rect.center().y);
@@ -278,14 +329,22 @@ fn segmented_control(ui: &mut egui::Ui, split: &mut bool, enabled: bool) -> bool
         left_c,
         Align2::CENTER_CENTER,
         "Single IPA",
-        if !*split { semibold(12.0) } else { FontId::proportional(12.0) },
+        if !*split {
+            semibold(12.0)
+        } else {
+            FontId::proportional(12.0)
+        },
         if !*split { TEXT } else { MUTED },
     );
     p.text(
         right_c,
         Align2::CENTER_CENTER,
         "App + Data",
-        if *split { semibold(12.0) } else { FontId::proportional(12.0) },
+        if *split {
+            semibold(12.0)
+        } else {
+            FontId::proportional(12.0)
+        },
         if *split { TEXT } else { MUTED },
     );
 
@@ -325,6 +384,80 @@ fn stage_display_name(name: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Build,
+    Doctor,
+    Settings,
+}
+
+const PHASES: [&str; 6] = ["Extract", "Rewrite", "Shaders", "Compile", "Pack", "Sign"];
+
+/// Group the pipeline's many stage names into the concept's six phases.
+/// Derived from the real stage events; Sign completes with the build
+/// (ad-hoc signing happens inside link/pack, there is no separate stage).
+fn phase_for_stage(name: &str) -> Option<usize> {
+    let n = name.to_ascii_lowercase();
+    if n.contains("shader") || n.contains("glslc") {
+        Some(2)
+    } else if n.contains("rewrite")
+        || n.contains("nro capture")
+        || n.contains("jit")
+        || n.contains("heap")
+        || n.contains("address regions")
+    {
+        Some(1)
+    } else if n.contains("ipa pack") || n.starts_with("pack") {
+        Some(4)
+    } else if n.contains("app build")
+        || n.contains("mac host")
+        || n.contains("prepare xcode")
+        || n.contains("pipeline")
+        || n.contains("mac app")
+    {
+        Some(3)
+    } else if n.contains("extract")
+        || n.contains("unpack")
+        || n.contains("decompress")
+        || n.contains("survey")
+        || n.contains("build id")
+        || n.contains("check")
+        || n.contains("stage external")
+        || n.contains("prepare")
+    {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+fn cpu_policy() -> (usize, usize, bool) {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    if let Ok(raw) = env::var("NXW_CORES") {
+        if let Ok(n) = raw.trim().parse::<usize>() {
+            if n > 0 {
+                return (cores, n, true);
+            }
+        }
+    }
+    (cores, cores.saturating_sub(1).max(1), false)
+}
+
+fn gpu_policy() -> String {
+    match env::var("NXW_GPU")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "on" => "on (opt-in)".to_string(),
+        "off" => "off".to_string(),
+        _ => "only when needed".to_string(),
+    }
+}
+
 struct NxNativeApp {
     repo: Option<PathBuf>,
     cfg_path: PathBuf,
@@ -340,7 +473,8 @@ struct NxNativeApp {
     env_issues_only: bool,
     show_more_options: bool,
     show_build_output: bool,
-    show_settings_modal: bool,
+    page: Page,
+    phase_max: Option<usize>,
 
     staging: bool,
     stage_cancel: Arc<AtomicBool>,
@@ -380,7 +514,8 @@ impl NxNativeApp {
             let rgba = img.into_rgba8();
             let size = [rgba.width() as usize, rgba.height() as usize];
             let ci = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-            cc.egui_ctx.load_texture("nxnative_logo", ci, egui::TextureOptions::LINEAR)
+            cc.egui_ctx
+                .load_texture("nxnative_logo", ci, egui::TextureOptions::LINEAR)
         });
 
         let (tx, rx) = mpsc::channel();
@@ -397,7 +532,8 @@ impl NxNativeApp {
             env_issues_only: true,
             show_more_options: false,
             show_build_output: false,
-            show_settings_modal: false,
+            page: Page::Build,
+            phase_max: None,
             staging: false,
             stage_cancel: Arc::new(AtomicBool::new(false)),
             building: false,
@@ -432,7 +568,10 @@ impl NxNativeApp {
             ("Language", "the game's default (en-US when it has it)"),
             ("Output", "saved next to your game files"),
             ("Package", "Single IPA, or App + Data folder"),
-            ("Signing", "ad-hoc; SideStore / Sideloadly re-signs on install"),
+            (
+                "Signing",
+                "ad-hoc; SideStore / Sideloadly re-signs on install",
+            ),
         ] {
             self.logs.push(LogLine {
                 text: format!("  {k:<11}{v}"),
@@ -450,7 +589,10 @@ impl NxNativeApp {
     }
 
     fn required_issue_count(&self) -> usize {
-        self.env_checks.iter().filter(|c| c.required && !c.ok).count()
+        self.env_checks
+            .iter()
+            .filter(|c| c.required && !c.ok)
+            .count()
     }
 
     fn recheck_env(&mut self, ctx: &egui::Context) {
@@ -647,6 +789,7 @@ impl NxNativeApp {
         self.logs.clear();
         self.eta_text.clear();
         self.status_text.clear();
+        self.phase_max = Some(0);
         self.stage_label = "Preparing game files…".to_string();
         self.progress_frac = 0.0;
         self.stage_cancel = Arc::new(AtomicBool::new(false));
@@ -853,6 +996,9 @@ impl NxNativeApp {
                 self.stage_k = ev.get("k").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                 self.stage_n = ev.get("n").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
                 let name = ev.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(ph) = phase_for_stage(name) {
+                    self.phase_max = Some(self.phase_max.map_or(ph, |m| m.max(ph)));
+                }
                 let step = ev.get("step").and_then(|v| v.as_str()).unwrap_or("");
                 let nice = stage_display_name(name);
                 self.stage_label = if step.is_empty() {
@@ -868,7 +1014,10 @@ impl NxNativeApp {
                 self.status_text.clear();
             }
             "step" => {
-                let k = ev.get("k").and_then(|v| v.as_u64()).unwrap_or(self.stage_k as u64) as usize;
+                let k = ev
+                    .get("k")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(self.stage_k as u64) as usize;
                 let name = ev.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let step = ev.get("step").and_then(|v| v.as_str()).unwrap_or("");
                 let nice = stage_display_name(name);
@@ -918,7 +1067,12 @@ impl NxNativeApp {
                 let k = ev.get("k").and_then(|v| v.as_u64()).unwrap_or(0) as f32;
                 self.progress_frac = (k / self.stage_n as f32).clamp(0.0, 1.0);
                 let text = if summary.is_empty() {
-                    format!("{}  {}   {:.0} s", if ok { "OK" } else { "FAIL" }, name, elapsed)
+                    format!(
+                        "{}  {}   {:.0} s",
+                        if ok { "OK" } else { "FAIL" },
+                        name,
+                        elapsed
+                    )
                 } else {
                     format!(
                         "{}  {}   {:.0} s · {}",
@@ -957,71 +1111,357 @@ impl NxNativeApp {
         }
     }
 
-    fn draw_toolbar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("toolbar")
-            .exact_height(54.0)
+    fn toolchain_row(&self, ui: &mut egui::Ui, label: &str, needle: &str) {
+        let check = self
+            .env_checks
+            .iter()
+            .find(|c| c.name.to_ascii_lowercase().contains(needle));
+        ui.horizontal(|ui| {
+            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            match check {
+                Some(c) if c.ok => draw_check(ui.painter(), ir.center(), 5.5, OK),
+                Some(_) => draw_x(ui.painter(), ir.center(), 4.0, BAD),
+                None => {
+                    ui.painter().circle_filled(ir.center(), 2.5, FAINT);
+                }
+            }
+            ui.label(RichText::new(label).size(12.5).color(TEXT));
+        });
+        ui.add_space(3.0);
+    }
+
+    fn draw_sidebar(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("sidebar")
+            .exact_width(248.0)
+            .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(TOPBAR)
-                    .inner_margin(Margin::symmetric(20, 8))
+                    .fill(BG)
+                    .inner_margin(Margin::same(20))
+                    .stroke(Stroke::new(1.0_f32, BORDER)),
+            )
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    if let Some(ref tex) = self.logo_tex {
+                        ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(64.0)));
+                    }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("NXNative").font(semibold(19.0)).color(TEXT));
+                    ui.label(RichText::new("Windows Builder").size(11.5).color(MUTED));
+                });
+                ui.add_space(22.0);
+                for (page, label, dot) in [
+                    (Page::Build, "Build", ACCENT),
+                    (Page::Doctor, "Doctor", CYAN),
+                    (Page::Settings, "Settings", MUTED),
+                ] {
+                    let active = self.page == page;
+                    let (rect, resp) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
+                    if active {
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(9), ACCENT_BG);
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(9),
+                            Stroke::new(1.0_f32, Color32::from_rgb(0x5C, 0x1E, 0x33)),
+                            StrokeKind::Inside,
+                        );
+                    } else if resp.hovered() {
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(9), FIELD_HI);
+                    }
+                    ui.painter()
+                        .circle_filled(rect.left_center() + Vec2::new(16.0, 0.0), 4.0, dot);
+                    ui.painter().text(
+                        rect.left_center() + Vec2::new(30.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        label,
+                        if active {
+                            semibold(13.5)
+                        } else {
+                            FontId::proportional(13.5)
+                        },
+                        if active { TEXT } else { MUTED },
+                    );
+                    if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.page = page;
+                        if page == Page::Doctor {
+                            self.show_env_panel = true;
+                        }
+                    }
+                    ui.add_space(4.0);
+                }
+                ui.add_space(16.0);
+                card_frame(CARD, BORDER).show(ui, |ui| {
+                    ui.label(RichText::new("TOOLCHAIN").size(10.0).strong().color(FAINT));
+                    ui.add_space(8.0);
+                    if self.checking_env && self.env_checks.is_empty() {
+                        ui.label(RichText::new("Checking…").size(12.0).color(MUTED));
+                    } else {
+                        self.toolchain_row(ui, "LLVM / clang", "llvm clang");
+                        self.toolchain_row(ui, "Metal Tools", "metal compiler (iphoneos)");
+                        self.toolchain_row(ui, "iPhoneOS SDK", "iphoneos sdk");
+                        self.toolchain_row(ui, "Python 3.12+", "python 3.12");
+                    }
+                });
+                let h = ui.available_height();
+                if h > 30.0 {
+                    ui.add_space(h - 22.0);
+                }
+                ui.label(
+                    RichText::new(format!("v{GUI_VERSION}  ·  windows"))
+                        .size(11.0)
+                        .monospace()
+                        .color(FAINT),
+                );
+            });
+    }
+
+    fn draw_status_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(30.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(Margin::symmetric(16, 5))
                     .stroke(Stroke::new(1.0_f32, BORDER)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if let Some(ref tex) = self.logo_tex {
-                        ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(30.0)));
-                    }
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("nxnative").font(semibold(16.0)).color(TEXT));
-                    ui.label(RichText::new("Windows").size(12.0).color(FAINT));
-
+                    let (cores, jobs, _ovr) = cpu_policy();
+                    let (dot, state) = if self.building {
+                        (WARN, "Building")
+                    } else if self.staging {
+                        (WARN, "Preparing")
+                    } else if self.checking_env {
+                        (FAINT, "Checking")
+                    } else if self.last_ok == Some(true) {
+                        (OK, "Done")
+                    } else if self.last_ok == Some(false) {
+                        (BAD, "Stopped")
+                    } else {
+                        (OK, "Ready")
+                    };
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    ui.painter().circle_filled(ir.center(), 4.0, dot);
+                    ui.label(RichText::new(state).font(semibold(11.5)).color(TEXT));
+                    ui.add_space(14.0);
+                    ui.label(
+                        RichText::new(format!("CPU {jobs}/{cores} cores · below-normal priority"))
+                            .size(11.0)
+                            .color(MUTED),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if secondary_button(ui, "Settings", true).clicked() {
-                            self.show_settings_modal = true;
-                        }
-                        if secondary_button(ui, "Refresh", !self.checking_env).clicked() {
-                            self.recheck_env(ctx);
-                        }
-
-                        // Status pill with crisp vector dot
-                        let issues = self.required_issue_count();
-                        let (dot_col, label) = if self.checking_env {
-                            (FAINT, "Checking…".to_string())
-                        } else if issues == 0 {
-                            (OK, "Environment Ready".to_string())
-                        } else {
-                            (
-                                WARN,
-                                format!(
-                                    "{issues} Env Issue{}",
-                                    if issues == 1 { "" } else { "s" }
-                                ),
-                            )
-                        };
-                        let pill_w = (label.len() as f32 * 6.8) + 38.0;
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(pill_w, 28.0), Sense::click());
-                        let fill = if resp.hovered() { FIELD_HOVER } else { FIELD_HI };
-                        ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
-                        ui.painter().rect_stroke(
-                            rect,
-                            CornerRadius::same(14),
-                            Stroke::new(1.0_f32, if issues > 0 && !self.checking_env { WARN_BORDER } else { BORDER_STRONG }),
-                            StrokeKind::Inside,
+                        ui.label(
+                            RichText::new(format!("GPU {} · v{GUI_VERSION}", gpu_policy()))
+                                .size(11.0)
+                                .color(MUTED),
                         );
-                        ui.painter().circle_filled(rect.left_center() + Vec2::new(13.0, 0.0), 4.0, dot_col);
-                        ui.painter().text(
-                            rect.left_center() + Vec2::new(24.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            &label,
-                            FontId::proportional(12.0),
-                            TEXT,
-                        );
-                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            self.show_env_panel = !self.show_env_panel;
-                        }
                     });
                 });
             });
+    }
+
+    fn draw_phase_checklist(&mut self, ui: &mut egui::Ui) {
+        card_frame(CARD, BORDER).show(ui, |ui| {
+            let width = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 52.0), Sense::hover());
+            let done_all = self.last_ok == Some(true) && !self.is_busy();
+            let current = if done_all {
+                PHASES.len()
+            } else {
+                self.phase_max.unwrap_or(usize::MAX)
+            };
+            let step = width / PHASES.len() as f32;
+            let cy = rect.top() + 16.0;
+            for i in 0..PHASES.len() - 1 {
+                let x1 = rect.left() + step * (i as f32 + 0.5);
+                let x2 = rect.left() + step * (i as f32 + 1.5);
+                let col = if done_all || i < current {
+                    OK
+                } else {
+                    BORDER_STRONG
+                };
+                ui.painter().line_segment(
+                    [Pos2::new(x1, cy), Pos2::new(x2, cy)],
+                    Stroke::new(2.0_f32, col),
+                );
+            }
+            for (i, name) in PHASES.iter().enumerate() {
+                let c = Pos2::new(rect.left() + step * (i as f32 + 0.5), cy);
+                if done_all || i < current {
+                    ui.painter().circle_filled(c, 13.0, OK);
+                    draw_check(ui.painter(), c, 7.0, Color32::BLACK);
+                } else if i == current && self.is_busy() {
+                    ui.painter().circle_filled(c, 13.0, ACCENT);
+                    ui.painter().circle_filled(c, 4.5, Color32::WHITE);
+                } else {
+                    ui.painter()
+                        .circle_stroke(c, 12.0, Stroke::new(1.5_f32, BORDER_STRONG));
+                }
+                ui.painter().text(
+                    Pos2::new(c.x, rect.top() + 40.0),
+                    Align2::CENTER_CENTER,
+                    *name,
+                    if i == current && self.is_busy() {
+                        semibold(11.5)
+                    } else {
+                        FontId::proportional(11.5)
+                    },
+                    if done_all || i <= current {
+                        TEXT
+                    } else {
+                        FAINT
+                    },
+                );
+            }
+        });
+    }
+
+    fn draw_policy_cards(&mut self, ui: &mut egui::Ui) {
+        let (cores, jobs, overridden) = cpu_policy();
+        let gpu_detail = self
+            .env_checks
+            .iter()
+            .find(|c| c.name == "GPU policy")
+            .map(|c| c.detail.clone())
+            .unwrap_or_default();
+        let gpu_name = gpu_detail
+            .split(", ")
+            .find(|part| part.contains("GeForce") || part.contains("NVIDIA"))
+            .map(|part| part.split('(').next().unwrap_or(part).trim().to_string());
+        let output = if !self.settings.out.trim().is_empty() {
+            self.settings.out.trim().to_string()
+        } else if let Some(ipa) = &self.out_ipa {
+            ipa.clone()
+        } else {
+            "Next to game files".to_string()
+        };
+        ui.columns(3, |cols| {
+            let cards: [(Color32, &str, String, String); 3] = [
+                (
+                    CYAN,
+                    "CPU CORES",
+                    if overridden {
+                        format!("{jobs} jobs (NXW_CORES)")
+                    } else {
+                        format!("All − 1  ·  {jobs} of {cores}")
+                    },
+                    "One core stays free for Windows".to_string(),
+                ),
+                (
+                    OK,
+                    "GPU",
+                    format!("Only when needed"),
+                    match &gpu_name {
+                        Some(name) => format!("{name} idle · shader compile is CPU-only"),
+                        None => "Shader compile is CPU-only; no step opens a GPU".to_string(),
+                    },
+                ),
+                (
+                    ACCENT,
+                    "OUTPUT",
+                    output,
+                    if self.settings.split {
+                        "App + Data folder".to_string()
+                    } else {
+                        "Single IPA · reveal in Explorer when done".to_string()
+                    },
+                ),
+            ];
+            for (col, (bar, title, value, sub)) in cols.iter_mut().zip(cards) {
+                card_frame(CARD, BORDER).show(col, |ui| {
+                    let top = ui.cursor().min;
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(top.x - 18.0, top.y - 6.0),
+                            Vec2::new(3.0, 58.0),
+                        ),
+                        CornerRadius::same(2),
+                        bar,
+                    );
+                    ui.label(RichText::new(title).size(10.0).strong().color(FAINT));
+                    ui.add(
+                        egui::Label::new(RichText::new(value).font(semibold(13.5)).color(TEXT))
+                            .truncate(),
+                    );
+                    ui.add(egui::Label::new(RichText::new(sub).size(11.0).color(MUTED)).truncate());
+                });
+            }
+        });
+    }
+
+    fn draw_log_strip(&mut self, ui: &mut egui::Ui) {
+        card_frame(CARD, BORDER).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("BUILD LOG").size(10.0).strong().color(FAINT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if self.show_build_output {
+                        "Hide full log"
+                    } else {
+                        "Show full log"
+                    };
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(96.0, 18.0), Sense::click());
+                    ui.painter().text(
+                        rect.right_center(),
+                        Align2::RIGHT_CENTER,
+                        label,
+                        FontId::proportional(11.5),
+                        CYAN,
+                    );
+                    if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.show_build_output = !self.show_build_output;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let lines: Vec<&LogLine> = if self.show_build_output {
+                self.logs.iter().collect()
+            } else {
+                self.logs
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect()
+            };
+            egui::ScrollArea::vertical()
+                .id_salt("log_strip")
+                .max_height(if self.show_build_output { 260.0 } else { 66.0 })
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if lines.is_empty() {
+                        ui.label(
+                            RichText::new("No log yet.")
+                                .size(11.0)
+                                .monospace()
+                                .color(FAINT),
+                        );
+                    }
+                    for line in lines {
+                        let col = match line.kind {
+                            LogKind::Normal => Color32::from_rgb(0xE6, 0xE6, 0xEA),
+                            LogKind::Dim => FAINT,
+                            LogKind::Ok => OK,
+                            LogKind::Error => BAD,
+                            LogKind::Accent => CYAN,
+                            LogKind::Warn => WARN,
+                        };
+                        ui.label(RichText::new(&line.text).size(11.0).monospace().color(col));
+                    }
+                });
+        });
     }
 
     fn draw_env_banner_or_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1093,10 +1533,14 @@ impl NxNativeApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
                     if xresp.hovered() {
-                        ui.painter().rect_filled(xr, CornerRadius::same(6), FIELD_HOVER);
+                        ui.painter()
+                            .rect_filled(xr, CornerRadius::same(6), FIELD_HOVER);
                     }
                     draw_x(ui.painter(), xr.center(), 4.5, MUTED);
-                    if xresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if xresp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         self.show_env_panel = false;
                     }
                     if secondary_button(ui, "Recheck", !self.checking_env).clicked() {
@@ -1137,7 +1581,8 @@ impl NxNativeApp {
                                 }
                                 shown += 1;
                                 ui.horizontal_top(|ui| {
-                                    let (ir, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
+                                    let (ir, _) = ui
+                                        .allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
                                     if c.ok {
                                         draw_check(ui.painter(), ir.center(), 5.5, OK);
                                     } else if c.required {
@@ -1152,7 +1597,9 @@ impl NxNativeApp {
                                         } else {
                                             c.name.clone()
                                         };
-                                        ui.label(RichText::new(name).font(semibold(12.0)).color(TEXT));
+                                        ui.label(
+                                            RichText::new(name).font(semibold(12.0)).color(TEXT),
+                                        );
                                         let detail = if c.ok {
                                             c.detail.clone()
                                         } else if !c.detail.is_empty() && !c.how.is_empty() {
@@ -1174,11 +1621,7 @@ impl NxNativeApp {
                                 });
                             }
                             if shown == 0 {
-                                ui.label(
-                                    RichText::new("No issues found.")
-                                        .size(12.0)
-                                        .color(OK),
-                                );
+                                ui.label(RichText::new("No issues found.").size(12.0).color(OK));
                             }
                         });
                 });
@@ -1186,16 +1629,30 @@ impl NxNativeApp {
         ui.add_space(14.0);
     }
 
+    fn chip(ui: &mut egui::Ui, label: &str, col: Color32) {
+        egui::Frame::new()
+            .fill(FIELD)
+            .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(10, 4))
+            .show(ui, |ui| {
+                ui.label(RichText::new(label).size(11.0).strong().color(col));
+            });
+    }
+
     fn draw_build_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let busy = self.is_busy();
         card_frame(CARD, BORDER).show(ui, |ui| {
             // Header + Segmented Control
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Build a Game")
-                        .font(semibold(15.5))
-                        .color(TEXT),
-                );
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Build IPA").font(semibold(26.0)).color(TEXT));
+                    ui.label(
+                        RichText::new("Your game, built on this PC. No Mac required.")
+                            .size(12.5)
+                            .color(MUTED),
+                    );
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if segmented_control(ui, &mut self.settings.split, !busy) {
                         self.save();
@@ -1208,15 +1665,17 @@ impl NxNativeApp {
             // Drop zone when no files picked, else file list
             if self.settings.files.is_empty() {
                 let drop_h = 118.0;
-                let (rect, resp) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), drop_h),
-                    Sense::click(),
-                );
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), drop_h), Sense::click());
                 let hov = resp.hovered() && !busy;
                 ui.painter().rect_filled(
                     rect,
                     CornerRadius::same(10),
-                    if hov { Color32::from_rgb(0x19, 0x20, 0x2A) } else { FIELD },
+                    if hov {
+                        Color32::from_rgb(0x14, 0x0A, 0x10)
+                    } else {
+                        FIELD
+                    },
                 );
                 draw_dashed_rect(
                     ui.painter(),
@@ -1226,7 +1685,13 @@ impl NxNativeApp {
                     5.0,
                 );
                 let c = rect.center();
-                draw_plus_circle(ui.painter(), c + Vec2::new(0.0, -20.0), 17.0, ACCENT_BG, ACCENT);
+                draw_plus_circle(
+                    ui.painter(),
+                    c + Vec2::new(0.0, -20.0),
+                    17.0,
+                    ACCENT_BG,
+                    ACCENT,
+                );
                 ui.painter().text(
                     c + Vec2::new(0.0, 12.0),
                     Align2::CENTER_CENTER,
@@ -1241,7 +1706,10 @@ impl NxNativeApp {
                     FontId::proportional(11.5),
                     FAINT,
                 );
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     self.add_files_dialog();
                 }
                 ui.add_space(8.0);
@@ -1255,7 +1723,11 @@ impl NxNativeApp {
                 });
             } else {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Game Input").font(semibold(12.0)).color(MUTED));
+                    ui.label(
+                        RichText::new("Game Input")
+                            .font(semibold(12.0))
+                            .color(MUTED),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if secondary_button(ui, "Folder…", !busy).clicked() {
                             self.add_folder_dialog();
@@ -1298,20 +1770,29 @@ impl NxNativeApp {
                                     egui::Label::new(RichText::new(fname).size(12.5).color(TEXT))
                                         .truncate(),
                                 );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                                    let xcol = if xresp.hovered() && !busy { BAD } else { FAINT };
-                                    draw_x(ui.painter(), xr.center(), 4.0, xcol);
-                                    if !busy && xresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                        remove_idx = Some(i);
-                                    }
-                                    ui.label(
-                                        RichText::new(size_txt)
-                                            .size(11.0)
-                                            .monospace()
-                                            .color(MUTED),
-                                    );
-                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (xr, xresp) = ui
+                                            .allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                                        let xcol =
+                                            if xresp.hovered() && !busy { BAD } else { FAINT };
+                                        draw_x(ui.painter(), xr.center(), 4.0, xcol);
+                                        if !busy
+                                            && xresp
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                        {
+                                            remove_idx = Some(i);
+                                        }
+                                        ui.label(
+                                            RichText::new(size_txt)
+                                                .size(11.0)
+                                                .monospace()
+                                                .color(MUTED),
+                                        );
+                                    },
+                                );
                             });
                         });
                 }
@@ -1319,6 +1800,105 @@ impl NxNativeApp {
                     self.settings.files.remove(i);
                     self.save();
                 }
+            }
+
+            if !self.settings.files.is_empty() {
+                ui.add_space(10.0);
+                let total: u64 = self
+                    .settings
+                    .files
+                    .iter()
+                    .filter_map(|f| fs::metadata(f).ok().map(|m| m.len()))
+                    .sum();
+                let kinds: Vec<String> = self
+                    .settings
+                    .files
+                    .iter()
+                    .map(|f| file_kind_badge(Path::new(f)))
+                    .collect();
+                let mods_count = self
+                    .settings
+                    .files
+                    .first()
+                    .and_then(|f| Path::new(f).parent().map(|d| d.join("mods")))
+                    .filter(|d| d.is_dir())
+                    .and_then(|d| fs::read_dir(d).ok().map(|e| e.count()));
+                ui.horizontal(|ui| {
+                    // Gradient game tile (logo cyan -> pink, vertical bands)
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                    for i in 0..14 {
+                        let t = i as f32 / 13.0;
+                        let col = Color32::from_rgb(
+                            (0x22 as f32 + (0xFF as f32 - 0x22 as f32) * t) as u8,
+                            (0xC3 as f32 + (0x2E as f32 - 0xC3 as f32) * t) as u8,
+                            (0xEE as f32 + (0x63 as f32 - 0xEE as f32) * t) as u8,
+                        );
+                        let y = tile.top() + tile.height() * i as f32 / 14.0;
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(tile.left(), y),
+                                Vec2::new(tile.width(), tile.height() / 14.0 + 1.0),
+                            ),
+                            CornerRadius::ZERO,
+                            col,
+                        );
+                    }
+                    ui.painter().rect_stroke(
+                        tile,
+                        CornerRadius::same(12),
+                        Stroke::new(1.0_f32, BORDER_STRONG),
+                        StrokeKind::Inside,
+                    );
+                    let c = tile.center();
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![
+                            c + Vec2::new(-8.0, -11.0),
+                            c + Vec2::new(-8.0, 11.0),
+                            c + Vec2::new(11.0, 0.0),
+                        ],
+                        Color32::WHITE,
+                        Stroke::NONE,
+                    ));
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  ·  {} file{} ({})",
+                                human_bytes(total),
+                                self.settings.files.len(),
+                                if self.settings.files.len() == 1 {
+                                    ""
+                                } else {
+                                    "s"
+                                },
+                                kinds.join(" + ")
+                            ))
+                            .size(12.0)
+                            .color(MUTED),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if self.settings.keys.is_empty() {
+                                Self::chip(ui, "prod.keys missing", BAD);
+                            } else {
+                                Self::chip(ui, "prod.keys OK", OK);
+                            }
+                            match mods_count {
+                                Some(n) => Self::chip(ui, &format!("Mods: {n} present"), CYAN),
+                                None => Self::chip(ui, "Mods: none", MUTED),
+                            }
+                            Self::chip(
+                                ui,
+                                if self.settings.split {
+                                    "Split data: on"
+                                } else {
+                                    "Split data: off"
+                                },
+                                MUTED,
+                            );
+                        });
+                    });
+                });
             }
 
             ui.add_space(12.0);
@@ -1346,17 +1926,23 @@ impl NxNativeApp {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(txt)
-                                        .size(12.0)
-                                        .color(if has_keys { TEXT } else { FAINT }),
+                                    RichText::new(txt).size(12.0).color(if has_keys {
+                                        TEXT
+                                    } else {
+                                        FAINT
+                                    }),
                                 )
                                 .truncate(),
                             );
                             if has_keys {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let (cr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                    draw_check(ui.painter(), cr.center(), 6.0, OK);
-                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (cr, _) = ui
+                                            .allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                        draw_check(ui.painter(), cr.center(), 6.0, OK);
+                                    },
+                                );
                             }
                         });
                     });
@@ -1371,38 +1957,144 @@ impl NxNativeApp {
             ui.horizontal(|ui| {
                 let (mr, mresp) = ui.allocate_exact_size(Vec2::new(112.0, 28.0), Sense::click());
                 let mc = if mresp.hovered() { TEXT } else { MUTED };
-                draw_chevron(ui.painter(), Pos2::new(mr.left() + 8.0, mr.center().y), 4.2, self.show_more_options, mc);
+                draw_chevron(
+                    ui.painter(),
+                    Pos2::new(mr.left() + 8.0, mr.center().y),
+                    4.2,
+                    self.show_more_options,
+                    mc,
+                );
                 ui.painter().text(
                     Pos2::new(mr.left() + 20.0, mr.center().y),
                     Align2::LEFT_CENTER,
-                    if self.show_more_options { "Hide Options" } else { "More Options" },
+                    if self.show_more_options {
+                        "Hide Options"
+                    } else {
+                        "More Options"
+                    },
                     FontId::proportional(12.5),
                     mc,
                 );
-                if mresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if mresp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     self.show_more_options = !self.show_more_options;
                 }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let can_build =
-                        !busy && !self.settings.files.is_empty() && !self.settings.keys.is_empty();
-                    let btn_label = if self.staging {
-                        "Preparing…"
-                    } else if self.building {
-                        "Building…"
-                    } else if self.last_ok == Some(true) {
-                        "Build Again"
-                    } else {
-                        "Build IPA"
-                    };
-                    if primary_button(ui, btn_label, can_build, 122.0).clicked() {
-                        self.start_build(ctx);
-                    }
-                    if busy && danger_button(ui, "Cancel Build").clicked() {
-                        self.cancel_active();
-                    }
-                });
             });
+
+            ui.add_space(12.0);
+            // Build button is the progress bar (concept)
+            {
+                let can_build =
+                    !busy && !self.settings.files.is_empty() && !self.settings.keys.is_empty();
+                let width = ui.available_width();
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 56.0), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::same(12),
+                    Color32::from_rgb(0x26, 0x26, 0x2C),
+                );
+                let frac = if busy {
+                    self.progress_frac.clamp(0.02, 1.0)
+                } else if can_build || self.last_ok == Some(true) {
+                    1.0
+                } else {
+                    0.0
+                };
+                if frac > 0.0 {
+                    let fill_rect = Rect::from_min_size(
+                        rect.min,
+                        Vec2::new(rect.width() * frac, rect.height()),
+                    );
+                    // pink -> coral bands
+                    let bands = 24;
+                    for i in 0..bands {
+                        let t = i as f32 / (bands - 1) as f32;
+                        let col = Color32::from_rgb(
+                            0xFF,
+                            (0x2E as f32 + (0x5A as f32 - 0x2E as f32) * t) as u8,
+                            (0x63 as f32 + (0x4D as f32 - 0x63 as f32) * t) as u8,
+                        );
+                        let x = fill_rect.left() + fill_rect.width() * i as f32 / bands as f32;
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(x, fill_rect.top()),
+                                Vec2::new(
+                                    fill_rect.width() / bands as f32 + 1.0,
+                                    fill_rect.height(),
+                                ),
+                            ),
+                            CornerRadius::ZERO,
+                            col,
+                        );
+                    }
+                }
+                let label = if self.staging {
+                    format!("Preparing…  {}", self.status_text)
+                } else if self.building {
+                    format!("Building…  {}", self.stage_label)
+                } else if self.last_ok == Some(true) {
+                    "Build Again".to_string()
+                } else if self.settings.files.is_empty() {
+                    "Choose game files to build".to_string()
+                } else if self.settings.keys.is_empty() {
+                    "Choose prod.keys to build".to_string()
+                } else {
+                    "Build IPA".to_string()
+                };
+                ui.painter().text(
+                    rect.left_center() + Vec2::new(20.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    label,
+                    semibold(15.0),
+                    if can_build || busy {
+                        Color32::WHITE
+                    } else {
+                        MUTED
+                    },
+                );
+                if busy {
+                    ui.painter().text(
+                        rect.right_center() + Vec2::new(-20.0, 0.0),
+                        Align2::RIGHT_CENTER,
+                        format!("{}%", (self.progress_frac * 100.0).round() as i32),
+                        semibold(15.0),
+                        Color32::WHITE,
+                    );
+                }
+                if can_build
+                    && resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                {
+                    self.start_build(ctx);
+                }
+                if busy {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if !self.eta_text.is_empty() {
+                            ui.label(RichText::new(&self.eta_text).size(11.5).color(MUTED));
+                            ui.label(RichText::new("·").size(11.5).color(FAINT));
+                        }
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(52.0, 18.0), Sense::click());
+                        ui.painter().text(
+                            rect.left_center(),
+                            Align2::LEFT_CENTER,
+                            "Cancel",
+                            FontId::proportional(11.5),
+                            MUTED,
+                        );
+                        if resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.cancel_active();
+                        }
+                    });
+                }
+            }
 
             // Collapsible More Options
             if self.show_more_options {
@@ -1426,14 +2118,24 @@ impl NxNativeApp {
         let busy = self.is_busy();
         let mut changed = false;
 
-        let mut path_row = |ui: &mut egui::Ui, label: &str, val: &mut String, hint: &str, reset: bool, pick: &dyn Fn() -> Option<String>| {
+        let mut path_row = |ui: &mut egui::Ui,
+                            label: &str,
+                            val: &mut String,
+                            hint: &str,
+                            reset: bool,
+                            pick: &dyn Fn() -> Option<String>| {
             ui.horizontal(|ui| {
-                ui.add_sized([82.0, 26.0], egui::Label::new(RichText::new(label).size(12.0).color(MUTED)));
+                ui.add_sized(
+                    [82.0, 26.0],
+                    egui::Label::new(RichText::new(label).size(12.0).color(MUTED)),
+                );
                 let extra = if reset { 148.0 } else { 88.0 };
                 changed |= ui
                     .add_sized(
                         [(ui.available_width() - extra).max(100.0), 26.0],
-                        egui::TextEdit::singleline(val).hint_text(hint).margin(Margin::symmetric(8, 5)),
+                        egui::TextEdit::singleline(val)
+                            .hint_text(hint)
+                            .margin(Margin::symmetric(8, 5)),
                     )
                     .changed();
                 if secondary_button(ui, "Choose…", !busy).clicked() {
@@ -1451,36 +2153,64 @@ impl NxNativeApp {
         };
 
         let init = self.initial_dir();
-        path_row(ui, "Output", &mut self.settings.out, "Default: beside the game files", true, &|| {
-            rfd::FileDialog::new()
-                .set_title("Save IPA as")
-                .add_filter("IPA", &["ipa"])
-                .set_directory(&init)
-                .save_file()
-                .map(|p| p.to_string_lossy().to_string())
-        });
-        path_row(ui, "Work Dir", &mut self.settings.work_dir, "Optional build cache folder (--work-dir)", false, &|| {
-            rfd::FileDialog::new()
-                .set_title("Choose Work Dir")
-                .set_directory(&init)
-                .pick_folder()
-                .map(|p| p.to_string_lossy().to_string())
-        });
-        path_row(ui, "DLC Folder", &mut self.settings.aoc_dir, "Optional DLC RomFS folder (--aoc-dir)", false, &|| {
-            rfd::FileDialog::new()
-                .set_title("Choose DLC Folder")
-                .set_directory(&init)
-                .pick_folder()
-                .map(|p| p.to_string_lossy().to_string())
-        });
-        path_row(ui, "Custom Icon", &mut self.settings.icon_path, "Optional PNG/JPEG (--icon)", false, &|| {
-            rfd::FileDialog::new()
-                .set_title("Choose Icon")
-                .add_filter("Images", &["png", "jpg", "jpeg"])
-                .set_directory(&init)
-                .pick_file()
-                .map(|p| p.to_string_lossy().to_string())
-        });
+        path_row(
+            ui,
+            "Output",
+            &mut self.settings.out,
+            "Default: beside the game files",
+            true,
+            &|| {
+                rfd::FileDialog::new()
+                    .set_title("Save IPA as")
+                    .add_filter("IPA", &["ipa"])
+                    .set_directory(&init)
+                    .save_file()
+                    .map(|p| p.to_string_lossy().to_string())
+            },
+        );
+        path_row(
+            ui,
+            "Work Dir",
+            &mut self.settings.work_dir,
+            "Optional build cache folder (--work-dir)",
+            false,
+            &|| {
+                rfd::FileDialog::new()
+                    .set_title("Choose Work Dir")
+                    .set_directory(&init)
+                    .pick_folder()
+                    .map(|p| p.to_string_lossy().to_string())
+            },
+        );
+        path_row(
+            ui,
+            "DLC Folder",
+            &mut self.settings.aoc_dir,
+            "Optional DLC RomFS folder (--aoc-dir)",
+            false,
+            &|| {
+                rfd::FileDialog::new()
+                    .set_title("Choose DLC Folder")
+                    .set_directory(&init)
+                    .pick_folder()
+                    .map(|p| p.to_string_lossy().to_string())
+            },
+        );
+        path_row(
+            ui,
+            "Custom Icon",
+            &mut self.settings.icon_path,
+            "Optional PNG/JPEG (--icon)",
+            false,
+            &|| {
+                rfd::FileDialog::new()
+                    .set_title("Choose Icon")
+                    .add_filter("Images", &["png", "jpg", "jpeg"])
+                    .set_directory(&init)
+                    .pick_file()
+                    .map(|p| p.to_string_lossy().to_string())
+            },
+        );
 
         ui.add_space(4.0);
         ui.columns(4, |cols| {
@@ -1503,11 +2233,15 @@ impl NxNativeApp {
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            changed |= ui.checkbox(&mut self.settings.iml, "Increased Memory Limit").changed();
+            changed |= ui
+                .checkbox(&mut self.settings.iml, "Increased Memory Limit")
+                .changed();
             ui.add_space(14.0);
             changed |= ui.checkbox(&mut self.settings.motion, "Motion").changed();
             ui.add_space(14.0);
-            changed |= ui.checkbox(&mut self.settings.show_fps, "Show FPS").changed();
+            changed |= ui
+                .checkbox(&mut self.settings.show_fps, "Show FPS")
+                .changed();
         });
 
         if changed {
@@ -1522,10 +2256,19 @@ impl NxNativeApp {
                 Some(false) if !self.is_busy() => BAD,
                 _ => TEXT,
             };
-            ui.label(RichText::new(&self.stage_label).font(semibold(13.0)).color(label_col));
+            ui.label(
+                RichText::new(&self.stage_label)
+                    .font(semibold(13.0))
+                    .color(label_col),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.is_busy() && !self.eta_text.is_empty() {
-                    ui.label(RichText::new(&self.eta_text).size(11.5).monospace().color(MUTED));
+                    ui.label(
+                        RichText::new(&self.eta_text)
+                            .size(11.5)
+                            .monospace()
+                            .color(MUTED),
+                    );
                 } else if self.last_ok == Some(true) {
                     if let Some(ref ipa) = self.out_ipa {
                         if secondary_button(ui, "Reveal Output", true).clicked() {
@@ -1547,7 +2290,11 @@ impl NxNativeApp {
 
         if !self.status_text.is_empty() {
             ui.add_space(4.0);
-            let col = if self.last_ok == Some(false) && !self.is_busy() { BAD } else { MUTED };
+            let col = if self.last_ok == Some(false) && !self.is_busy() {
+                BAD
+            } else {
+                MUTED
+            };
             ui.label(RichText::new(&self.status_text).size(12.0).color(col));
         }
 
@@ -1577,166 +2324,118 @@ impl NxNativeApp {
                 });
             }
         }
-
-        ui.add_space(8.0);
-        let (dr, dresp) = ui.allocate_exact_size(Vec2::new(190.0, 24.0), Sense::click());
-        let dc = if dresp.hovered() { TEXT } else { MUTED };
-        draw_chevron(ui.painter(), Pos2::new(dr.left() + 7.0, dr.center().y), 4.0, self.show_build_output, dc);
-        ui.painter().text(
-            Pos2::new(dr.left() + 18.0, dr.center().y),
-            Align2::LEFT_CENTER,
-            format!("Build Output ({} lines)", self.logs.len()),
-            FontId::proportional(12.0),
-            dc,
-        );
-        if dresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.show_build_output = !self.show_build_output;
-        }
-        if self.show_build_output {
-            ui.add_space(4.0);
-            egui::Frame::new()
-                .fill(FIELD)
-                .stroke(Stroke::new(1.0_f32, BORDER))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("build_logs")
-                        .max_height(210.0)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            for line in &self.logs {
-                                let col = match line.kind {
-                                    LogKind::Normal => Color32::from_rgb(0xE0, 0xE0, 0xE8),
-                                    LogKind::Dim => FAINT,
-                                    LogKind::Ok => OK,
-                                    LogKind::Error => BAD,
-                                    LogKind::Accent => ACCENT,
-                                    LogKind::Warn => WARN,
-                                };
-                                ui.label(RichText::new(&line.text).size(11.0).monospace().color(col));
-                            }
-                        });
-                });
-        }
     }
 
-    fn draw_settings_modal(&mut self, ctx: &egui::Context) {
-        if !self.show_settings_modal {
-            return;
-        }
-        let mut open = true;
+    fn draw_settings_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut changed = false;
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(540.0)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(
-                egui::Frame::new()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(20)),
-            )
-            .show(ctx, |ui| {
-                ui.label(RichText::new("Paths").font(semibold(13.0)).color(TEXT));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add_sized([96.0, 26.0], egui::Label::new(RichText::new("Repository").color(MUTED)));
-                    let hint = self
-                        .repo
-                        .as_ref()
-                        .map(|r| r.display().to_string())
-                        .unwrap_or_else(|| "Path to nxnative checkout".to_string());
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.settings.repo_override)
-                                .hint_text(hint)
-                                .desired_width(310.0)
-                                .margin(Margin::symmetric(8, 5)),
-                        )
-                        .changed();
-                    if secondary_button(ui, "Choose…", true).clicked() {
-                        if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                            self.settings.repo_override = d.to_string_lossy().to_string();
-                            changed = true;
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add_sized([96.0, 26.0], egui::Label::new(RichText::new("Python 3").color(MUTED)));
-                    let hint = find_python(None)
-                        .map(|v| v.join(" "))
-                        .unwrap_or_else(|| "Python 3.12+ path".to_string());
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.settings.python_override)
-                                .hint_text(hint)
-                                .desired_width(310.0)
-                                .margin(Margin::symmetric(8, 5)),
-                        )
-                        .changed();
-                    if secondary_button(ui, "Choose…", true).clicked() {
-                        if let Some(f) = rfd::FileDialog::new()
-                            .add_filter("Executable", &["exe"])
-                            .pick_file()
-                        {
-                            self.settings.python_override = f.to_string_lossy().to_string();
-                            changed = true;
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add_sized([96.0, 26.0], egui::Label::new(RichText::new("Default keys").color(MUTED)));
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.settings.keys)
-                                .hint_text("Optional default prod.keys")
-                                .desired_width(310.0)
-                                .margin(Margin::symmetric(8, 5)),
-                        )
-                        .changed();
-                    if secondary_button(ui, "Choose…", true).clicked() {
-                        self.pick_keys_dialog();
+        ui.label(RichText::new("Settings").font(semibold(24.0)).color(TEXT));
+        ui.label(
+            RichText::new("Paths the builder uses. Changes save automatically.")
+                .size(12.5)
+                .color(MUTED),
+        );
+        ui.add_space(16.0);
+        card_frame(CARD, BORDER).show(ui, |ui| {
+            ui.label(RichText::new("Paths").font(semibold(13.0)).color(TEXT));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [96.0, 26.0],
+                    egui::Label::new(RichText::new("Repository").color(MUTED)),
+                );
+                let hint = self
+                    .repo
+                    .as_ref()
+                    .map(|r| r.display().to_string())
+                    .unwrap_or_else(|| "Path to nxnative checkout".to_string());
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.settings.repo_override)
+                            .hint_text(hint)
+                            .desired_width(360.0)
+                            .margin(Margin::symmetric(8, 5)),
+                    )
+                    .changed();
+                if secondary_button(ui, "Choose…", true).clicked() {
+                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                        self.settings.repo_override = d.to_string_lossy().to_string();
                         changed = true;
                     }
-                });
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.label(RichText::new("About").font(semibold(13.0)).color(TEXT));
-                ui.label(
-                    RichText::new(format!("nxnative native Rust GUI  v{GUI_VERSION}"))
-                        .size(12.0)
-                        .color(MUTED),
-                );
-                ui.label(
-                    RichText::new("Set NXW_REPO or NXW_PYTHON environment variables to override paths.")
-                        .size(11.0)
-                        .color(FAINT),
-                );
-
-                ui.add_space(14.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if primary_button(ui, "Done", true, 82.0).clicked() {
-                        self.show_settings_modal = false;
-                        self.save();
-                        self.recheck_env(ctx);
-                    }
-                });
+                }
             });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [96.0, 26.0],
+                    egui::Label::new(RichText::new("Python 3").color(MUTED)),
+                );
+                let hint = find_python(None)
+                    .map(|v| v.join(" "))
+                    .unwrap_or_else(|| "Python 3.12+ path".to_string());
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.settings.python_override)
+                            .hint_text(hint)
+                            .desired_width(360.0)
+                            .margin(Margin::symmetric(8, 5)),
+                    )
+                    .changed();
+                if secondary_button(ui, "Choose…", true).clicked() {
+                    if let Some(f) = rfd::FileDialog::new()
+                        .add_filter("Executable", &["exe"])
+                        .pick_file()
+                    {
+                        self.settings.python_override = f.to_string_lossy().to_string();
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [96.0, 26.0],
+                    egui::Label::new(RichText::new("Default keys").color(MUTED)),
+                );
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.settings.keys)
+                            .hint_text("Optional default prod.keys")
+                            .desired_width(360.0)
+                            .margin(Margin::symmetric(8, 5)),
+                    )
+                    .changed();
+                if secondary_button(ui, "Choose…", true).clicked() {
+                    self.pick_keys_dialog();
+                    changed = true;
+                }
+            });
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.label(RichText::new("About").font(semibold(13.0)).color(TEXT));
+            ui.label(
+                RichText::new(format!("nxnative native Rust GUI  v{GUI_VERSION}"))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            ui.label(
+                RichText::new(
+                    "Set NXW_REPO or NXW_PYTHON environment variables to override paths.",
+                )
+                .size(11.0)
+                .color(FAINT),
+            );
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Save & Recheck", true, 150.0).clicked() {
+                    self.save();
+                    self.recheck_env(ctx);
+                }
+            });
+        });
         if changed {
             self.save();
-        }
-        if !open {
-            self.show_settings_modal = false;
-            self.recheck_env(ctx);
         }
     }
 }
@@ -1746,26 +2445,39 @@ impl eframe::App for NxNativeApp {
         self.drain_messages(ctx);
         self.handle_dropped_files(ctx);
 
-        self.draw_toolbar(ctx);
+        self.draw_sidebar(ctx);
+        self.draw_status_bar(ctx);
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(22)))
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(26)))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.draw_env_banner_or_panel(ui, ctx);
-                    self.draw_build_card(ui, ctx);
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(
-                            "Builds unsigned iOS IPAs via win/build_ipa_windows.py. Mac .app library requires macOS.",
-                        )
-                        .size(11.5)
-                        .color(FAINT),
-                    );
+                egui::ScrollArea::vertical().show(ui, |ui| match self.page {
+                    Page::Build => {
+                        self.draw_env_banner_or_panel(ui, ctx);
+                        self.draw_build_card(ui, ctx);
+                        ui.add_space(14.0);
+                        self.draw_phase_checklist(ui);
+                        ui.add_space(14.0);
+                        self.draw_policy_cards(ui);
+                        ui.add_space(14.0);
+                        self.draw_log_strip(ui);
+                    }
+                    Page::Doctor => {
+                        ui.label(RichText::new("Doctor").font(semibold(24.0)).color(TEXT));
+                        ui.label(
+                            RichText::new("Toolchain, SDK, and Python packages a build needs.")
+                                .size(12.5)
+                                .color(MUTED),
+                        );
+                        ui.add_space(16.0);
+                        self.show_env_panel = true;
+                        self.draw_env_banner_or_panel(ui, ctx);
+                    }
+                    Page::Settings => {
+                        self.draw_settings_page(ui, ctx);
+                    }
                 });
             });
-
-        self.draw_settings_modal(ctx);
 
         if let Some(msg) = self.error_popup.clone() {
             let mut open = true;
@@ -1795,7 +2507,7 @@ impl eframe::App for NxNativeApp {
             p.rect_filled(
                 rect,
                 CornerRadius::same(12),
-                Color32::from_rgba_unmultiplied(0x0A, 0x84, 0xFF, 22),
+                Color32::from_rgba_unmultiplied(0xFF, 0x2E, 0x63, 22),
             );
             p.rect_stroke(
                 rect,
@@ -1841,9 +2553,9 @@ fn main() -> eframe::Result<()> {
     });
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("nxnative")
-        .with_inner_size([860.0, 680.0])
-        .with_min_inner_size([720.0, 520.0])
+        .with_title("NXNative Builder")
+        .with_inner_size([1240.0, 820.0])
+        .with_min_inner_size([980.0, 640.0])
         .with_drag_and_drop(true);
     if let Some(ic) = icon {
         viewport = viewport.with_icon(Arc::new(ic));
@@ -1859,4 +2571,27 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(NxNativeApp::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phases_map_real_stage_names() {
+        assert_eq!(phase_for_stage("extract base"), Some(0));
+        assert_eq!(phase_for_stage("decompress NSZ"), Some(0));
+        assert_eq!(phase_for_stage("rewrite"), Some(1));
+        assert_eq!(phase_for_stage("iOS shaders"), Some(2));
+        assert_eq!(phase_for_stage("shader split"), Some(2));
+        assert_eq!(phase_for_stage("app build"), Some(3));
+        assert_eq!(phase_for_stage("IPA pack"), Some(4));
+        assert_eq!(phase_for_stage("something else"), None);
+    }
+
+    #[test]
+    fn gpu_policy_defaults_to_only_when_needed() {
+        // No NXW_GPU in the test environment is assumed; a typo must never read as "on".
+        assert_ne!(gpu_policy(), "on (opt-in)");
+    }
 }
