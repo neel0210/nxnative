@@ -84,7 +84,13 @@ if [ "$CLEAN" -eq 1 ]; then
 fi
 
 step "Building release binary (win/gui_rs)"
-run_cargo build --release --manifest-path "$MANIFEST" || fail "cargo build failed"
+# x86-64-v2 (SSE4.2/popcnt, every CPU since ~2009): safe Windows tuning
+# without risking illegal instructions on an older PC.
+if [ "$IS_WIN" -eq 1 ]; then
+    RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64-v2"
+    export RUSTFLAGS
+fi
+run_cargo build --release --locked --manifest-path "$MANIFEST" || fail "cargo build failed"
 
 [ -f "$BUILT_EXE" ] || fail "cargo finished but $BUILT_EXE does not exist"
 

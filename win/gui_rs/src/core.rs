@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Instant;
 
@@ -104,17 +104,29 @@ pub struct LogLine {
 #[derive(Debug)]
 pub enum WorkerMsg {
     DoctorDone(Vec<DoctorCheck>),
-    StageProgress { done: u64, total: u64, name: String },
-    Staged { folder: PathBuf, copied: Vec<String> },
+    StageProgress {
+        done: u64,
+        total: u64,
+        name: String,
+    },
+    Staged {
+        folder: PathBuf,
+        copied: Vec<String>,
+    },
     StageCancelled,
     StageError(String),
-    BuildStarted { pid: u32 },
+    BuildStarted {
+        pid: u32,
+    },
     BuildLog(LogLine),
     BuildEvent(Value),
     BuildExit(Option<i32>),
     BuildSpawnError(String),
     RepairLog(LogLine),
-    RepairDone { ok: bool, summary: String },
+    RepairDone {
+        ok: bool,
+        summary: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -133,7 +145,18 @@ pub enum RepairKind {
 
 fn pip_cmd(py: &[String], pkg: &str, label: &str) -> RepairKind {
     let mut args: Vec<String> = py[1..].to_vec();
-    args.extend(["-m", "pip", "install", "--disable-pip-version-check", "--no-input", pkg].into_iter().map(str::to_string));
+    args.extend(
+        [
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            pkg,
+        ]
+        .into_iter()
+        .map(str::to_string),
+    );
     RepairKind::Cmd {
         label: label.to_string(),
         dedup_key: format!("pip:{pkg}"),
@@ -201,7 +224,7 @@ pub fn repair_action_for(check: &DoctorCheck, py_cmd: Option<&[String]>) -> Opti
     }
 }
 
-pub fn open_url(url: &str) {
+pub fn open_url(_url: &str) {
     #[cfg(windows)]
     {
         let _ = Command::new("cmd")
@@ -298,7 +321,10 @@ pub fn spawn_repair(
                         kind: LogKind::Ok,
                     }));
                 }
-                Ok(s) if program.eq_ignore_ascii_case("winget") && s.code() == Some(WINGET_NO_APPLICABLE_UPDATE) => {
+                Ok(s)
+                    if program.eq_ignore_ascii_case("winget")
+                        && s.code() == Some(WINGET_NO_APPLICABLE_UPDATE) =>
+                {
                     let _ = tx.send(WorkerMsg::RepairLog(LogLine {
                         text: "Already installed (up to date).".to_string(),
                         kind: LogKind::Ok,
@@ -328,7 +354,10 @@ pub fn spawn_repair(
         } else {
             format!("{failed_count} of {total} install step(s) failed. See log below.")
         };
-        let _ = tx.send(WorkerMsg::RepairDone { ok: ok_all, summary });
+        let _ = tx.send(WorkerMsg::RepairDone {
+            ok: ok_all,
+            summary,
+        });
         ctx.request_repaint();
     });
 }
@@ -455,7 +484,47 @@ fn probe_python_version(cmd: &[String]) -> Option<(u32, u32)> {
     Some((maj, min))
 }
 
+// Probing Python spawns up to six interpreter processes (py launcher versions +
+// python3/python). That must never run on the UI thread per frame: frame-path
+// callers use find_python_cached(), explicit actions (Recheck, Install All
+// finishing, Build) clear or refresh the cache.
+fn python_cache() -> &'static Mutex<Option<(String, Option<Vec<String>>)>> {
+    static CACHE: OnceLock<Mutex<Option<(String, Option<Vec<String>>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn clear_python_cache() {
+    if let Ok(mut g) = python_cache().lock() {
+        *g = None;
+    }
+}
+
+/// Cached probe result; probes (spawning processes) only on first call after a
+/// clear. Safe to call every frame.
+pub fn find_python_cached(override_path: Option<&str>) -> Option<Vec<String>> {
+    let key = override_path.unwrap_or_default().trim().to_string();
+    if let Ok(g) = python_cache().lock() {
+        if let Some((k, v)) = &*g {
+            if *k == key {
+                return v.clone();
+            }
+        }
+    }
+    find_python(override_path)
+}
+
 pub fn find_python(override_path: Option<&str>) -> Option<Vec<String>> {
+    let found = find_python_uncached(override_path);
+    if let Ok(mut g) = python_cache().lock() {
+        *g = Some((
+            override_path.unwrap_or_default().trim().to_string(),
+            found.clone(),
+        ));
+    }
+    found
+}
+
+fn find_python_uncached(override_path: Option<&str>) -> Option<Vec<String>> {
     if let Some(ov) = override_path {
         let trimmed = ov.trim();
         if !trimmed.is_empty() {
@@ -519,9 +588,12 @@ pub fn title_id_from_name(name: &str) -> Option<String> {
 }
 
 pub fn title_id(files: &[String]) -> Option<String> {
-    files
-        .iter()
-        .find_map(|f| Path::new(f).file_name().and_then(|n| n.to_str()).and_then(title_id_from_name))
+    files.iter().find_map(|f| {
+        Path::new(f)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(title_id_from_name)
+    })
 }
 
 pub fn file_kind_badge(path: &Path) -> String {
@@ -639,7 +711,11 @@ pub fn stage_folder(
 
     let wanted_names: HashSet<String> = resolved
         .iter()
-        .filter_map(|f| f.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()))
+        .filter_map(|f| {
+            f.file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_string())
+        })
         .collect();
 
     if let Ok(entries) = fs::read_dir(&dst) {
@@ -781,7 +857,11 @@ fn enhanced_path() -> String {
                 let txt = String::from_utf8_lossy(&out.stdout);
                 for line in txt.lines() {
                     if let Some(idx) = line.find("REG_EXPAND_SZ").or_else(|| line.find("REG_SZ")) {
-                        let rest = line[idx..].splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim();
+                        let rest = line[idx..]
+                            .splitn(3, char::is_whitespace)
+                            .nth(2)
+                            .unwrap_or("")
+                            .trim();
                         for s in rest.split(';') {
                             let expanded = expand_env_vars(s);
                             push_unique(expanded);
@@ -801,7 +881,10 @@ fn enhanced_path() -> String {
             }
         }
         if let Ok(la) = env::var("LOCALAPPDATA") {
-            let links = PathBuf::from(&la).join("Microsoft").join("WinGet").join("Links");
+            let links = PathBuf::from(&la)
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links");
             if links.is_dir() {
                 push_unique(links.to_string_lossy().to_string());
             }
@@ -813,9 +896,20 @@ fn enhanced_path() -> String {
 #[cfg(windows)]
 fn expand_env_vars(s: &str) -> String {
     let mut out = s.to_string();
-    for var in ["SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+    for var in [
+        "SystemRoot",
+        "WINDIR",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+    ] {
         let token = format!("%{var}%");
-        if out.to_ascii_lowercase().contains(&token.to_ascii_lowercase()) {
+        if out
+            .to_ascii_lowercase()
+            .contains(&token.to_ascii_lowercase())
+        {
             if let Ok(val) = env::var(var) {
                 let low_out = out.to_ascii_lowercase();
                 let low_tok = token.to_ascii_lowercase();
@@ -828,11 +922,18 @@ fn expand_env_vars(s: &str) -> String {
     out
 }
 
-pub fn spawn_doctor(repo: Option<PathBuf>, py_cmd: Option<Vec<String>>, tx: Sender<WorkerMsg>, ctx: egui::Context) {
+pub fn spawn_doctor(
+    repo: Option<PathBuf>,
+    py_cmd: Option<Vec<String>>,
+    tx: Sender<WorkerMsg>,
+    ctx: egui::Context,
+) {
     thread::spawn(move || {
         let res = (|| -> Result<Vec<DoctorCheck>, String> {
-            let r = repo.ok_or_else(|| "repository not found beside the exe (set NXW_REPO)".to_string())?;
-            let py = py_cmd.ok_or_else(|| "no Python 3.12+ found on PATH (set NXW_PYTHON)".to_string())?;
+            let r = repo
+                .ok_or_else(|| "repository not found beside the exe (set NXW_REPO)".to_string())?;
+            let py = py_cmd
+                .ok_or_else(|| "no Python 3.12+ found on PATH (set NXW_PYTHON)".to_string())?;
             let mut cmd = Command::new(&py[0]);
             for a in &py[1..] {
                 cmd.arg(a);
@@ -1030,7 +1131,7 @@ pub fn kill_process_tree(pid: u32) {
     }
 }
 
-pub fn reveal_in_explorer(path: &Path) {
+pub fn reveal_in_explorer(_path: &Path) {
     #[cfg(windows)]
     {
         let _ = Command::new("explorer")
