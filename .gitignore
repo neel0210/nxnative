@@ -31,3 +31,4 @@ __pycache__/
 win/sdk/extract.log
 win/gui_settings.json
 win/gui_rs/target/
+win/.setup-state.json

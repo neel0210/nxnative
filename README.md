@@ -115,7 +115,23 @@ Copy `win\toolchain.example.json` to `win\toolchain.json` and fix the paths. Too
 default install folders are found without it. Every key can also be set as an environment
 variable `NXW_<KEY>`, for example `NXW_IOS_SDK`.
 
-### 4. Check everything
+### 4. Download & setup all dependencies
+
+In the GUI, press **Download & Setup All** (Doctor / environment panel), or run:
+
+```powershell
+python win\setup_all.py
+```
+
+It installs every winget/pip dependency, then handles the two Apple downloads:
+Apple requires a free Apple ID sign-in for Xcode and Metal Developer Tools and
+offers no public mirror or package-manager route, so the script opens the exact
+Apple download pages, you sign in once and click download for each, and it watches
+your Downloads folder, extracts the iPhoneOS SDK, runs the Metal installer, writes
+`win\toolchain.json`, and rechecks with the doctor. Re-running resumes where it
+stopped. Already downloaded them? `python win\setup_all.py --xip <Xcode.xip> --metal-exe <installer.exe>`.
+
+### 5. Check everything
 
 ```powershell
 python win\doctor.py
@@ -124,7 +140,7 @@ python win\doctor.py
 Every line should read `[ok ]`, ending with `everything a build needs is there`. The doctor also
 reports the core/power policy and the detected GPU profile.
 
-### 5. Build an IPA
+### 6. Build an IPA
 
 **With the window:** double-click **`Build-IPA-GUI.bat`**, pick your game files and `prod.keys`,
 choose the package type, and press **Build IPA**.
